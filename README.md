@@ -1,0 +1,41 @@
+# LCSourceView
+
+LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部署目标为 iOS 15+、arm64。
+
+## 安装
+
+1. 下载 `LCSourceView.dylib`，在 LiveContainer「模块」的全局根目录导入，并使用模块页的签名操作重签。
+2. 在「设置」底部连点版本号五次，进入开发者设置，打开「Load Tweaks to LiveContainer Itself」。
+3. 完全退出并重新启动 LiveContainer，切到「源」。如果模块根目录中仅有这一个条目，3.8.14 的加载器会跳过加载。可在根目录新建一个空文件夹，再重启。
+4. 浏览器左上角「原生」可切回宿主页面，「源浏览器」按钮可再次进入。要停用插件，可在模块页禁用它，再重启。
+
+## 浏览与维护
+
+- 首页按订阅列出源。点源浏览全部应用，下拉刷新。首页搜索跨源，源内搜索限定到当前源。应用菜单可切换名称排序。
+- 应用行显示图标、版本和最多两行简介。点应用阅读完整介绍。「安装」将所选下载地址交给当前 LiveContainer 实例处理。
+- 「＋」添加订阅。「管理」中可拖动排序、点行编辑本地名称和地址。添加或换址时会先获取并解析新源，检查失败后可继续使用旧订阅。仅修改别名时可离线保存。
+- 新增、换址、移除在插件内立即生效。插件记录本次变更，下次加载插件时，在宿主首次读取订阅之前，将它们合并到当时的原生列表。需要将修改同步到原生列表时，请保持插件启用并完整重启一次。排序和别名保存在插件自己的偏好项中。
+- 首次浏览优先使用可读缓存。手动刷新失败时保留现有目录，并显示错误。插件缓存存于自身的 Caches/LCSourceView 目录。
+
+## 构建与验证
+
+每次推送后，[Build LCSourceView 工作流](https://github.com/beckyeeky/LCSourceView/actions/workflows/build.yml) 会在 macOS 上运行回归测试、编译插件并检查设备架构和签名。登录 GitHub，打开 **Actions → Build LCSourceView → 对应的成功运行 → Artifacts**，可直接下载 `LCSourceView.dylib`。运行摘要提供该文件的 SHA-256。
+
+需要重新编译某个分支时，可在同一工作流页面选择 **Run workflow**。工作流使用临时签名，导入后的重签仍在 LiveContainer 内完成。
+
+在安装 Xcode、iPhoneOS SDK 的 macOS 上运行：
+
+```sh
+./scripts/test.sh
+./scripts/build.sh
+```
+
+Linux 交叉编译可指定 `IOS_SDKROOT` 和 `LD64_LLD`，需要 Clang、Mach-O LLD 与 Python 3。构建产物写入 `dist/LCSourceView.dylib`。
+
+回归用例覆盖 500 项大源、宽泛搜索、简介回退、相对地址、旧版本字段、异常条目和订阅变更合并。真机验收重点为切换标签、恢复原生、交接安装，以及修改订阅并重启后的结果。
+
+[宿主源页面和缓存格式](https://github.com/LiveContainer/LiveContainer/blob/b0f53e8934df325970e9b6ff52932a43b585c424/LiveContainerSwiftUI/Views/LCAltStoreSourcesView.swift) · [宿主启动顺序](https://github.com/LiveContainer/LiveContainer/blob/b0f53e8934df325970e9b6ff52932a43b585c424/LiveContainer/LCBootstrap.m#L935-L960) · [参考插件 LCGridLayout](https://github.com/Kan9e/LCGridLayout)
+
+## 许可证
+
+Copyright © 2026 beckyeeky。本项目采用 [GNU Affero General Public License v3.0（AGPL-3.0-only）](LICENSE)。

@@ -1,0 +1,37 @@
+name: Build LCSourceView
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: 运行目录解析和订阅回归测试
+        run: bash scripts/test.sh
+
+      - name: 构建并校验签名
+        run: bash scripts/build.sh
+
+      - name: 检查设备架构并记录校验值
+        run: |
+          binary=dist/LCSourceView.dylib
+          xcrun lipo "$binary" -verify_arch arm64
+          xcrun vtool -show-build "$binary" | grep -Eiq '^[[:space:]]*platform[[:space:]]+ios[[:space:]]*$'
+          shasum -a 256 "$binary" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传 dylib
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: dist/LCSourceView.dylib
+          archive: false
+          if-no-files-found: error
