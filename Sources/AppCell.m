@@ -67,7 +67,6 @@ static UILabel *RowLabel(UIFontTextStyle style, UIColor *color) {
     [_icon.heightAnchor constraintEqualToConstant:42].active = YES;
     _name = RowLabel(UIFontTextStyleHeadline, UIColor.labelColor);
     _meta = RowLabel(UIFontTextStyleCaption1, UIColor.secondaryLabelColor);
-    _meta.numberOfLines = 1;
     _summary = RowLabel(UIFontTextStyleFootnote, UIColor.secondaryLabelColor);
     _summary.numberOfLines = 2;
     UIStackView *titles = [[UIStackView alloc] initWithArrangedSubviews:@[_name, _meta]];
@@ -93,13 +92,25 @@ static UILabel *RowLabel(UIFontTextStyle style, UIColor *color) {
     ]];
     return self;
 }
-- (void)showApp:(LCSVApp *)app install:(void (^)(LCSVApp *))install {
+- (void)showApp:(LCSVApp *)app installed:(NSArray<LCSVInstalledVersion *> *)installed
+         update:(BOOL)update install:(void (^)(LCSVApp *))install {
     _app = app; _install = [install copy];
-    _name.text = app.name; _meta.text = app.version.length ? app.version : app.bundleID;
+    _name.text = app.name;
+    NSString *target = [app displayVersion];
+    NSString *local = LCSVInstalledVersionText(installed);
+    if (local && target.length) {
+        _meta.text = [NSString stringWithFormat:@"%@\n%@ %@", local, update ? @"可更新至" : @"源版本", target];
+    } else {
+        _meta.text = local ?: (target.length ? target : app.bundleID);
+    }
     _summary.text = app.summary;
     _summary.hidden = !app.summary.length;
     _button.enabled = app.download != nil;
-    _button.accessibilityLabel = [@"安装 " stringByAppendingString:app.name];
+    NSString *action = update ? @"更新" : @"安装";
+    UIButtonConfiguration *style = _button.configuration;
+    style.title = action;
+    _button.configuration = style;
+    _button.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", action, app.name];
     [_icon load:app.icon placeholder:@"app"];
 }
 - (void)installApp { if (_install && _app.download) _install(_app); }

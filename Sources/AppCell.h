@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "Catalog.h"
+#import "Installed.h"
 
 // Shared icon loading for source rows and application rows.
 @interface LCSVIconView : UIImageView
@@ -7,5 +8,6 @@
 @end
 
 @interface LCSVAppCell : UITableViewCell
-- (void)showApp:(LCSVApp *)app install:(void (^)(LCSVApp *))install;
+- (void)showApp:(LCSVApp *)app installed:(NSArray<LCSVInstalledVersion *> *)installed
+         update:(BOOL)update install:(void (^)(LCSVApp *))install;
 @end

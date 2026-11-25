@@ -1,12 +1,15 @@
 #import <Foundation/Foundation.h>
 
 @interface LCSVApp : NSObject {
-    NSString *_name, *_bundleID, *_version, *_summary, *_fullDescription, *_developer;
+    NSString *_name, *_bundleID, *_version, *_build, *_releaseNotes, *_summary, *_fullDescription, *_developer;
     NSURL *_download, *_icon;
 }
 @property(nonatomic,copy) NSString *name, *bundleID, *version, *summary, *fullDescription, *developer;
+@property(nonatomic,copy) NSString *build, *releaseNotes;
 @property(nonatomic,strong) NSURL *download, *icon;
 - (BOOL)matches:(NSString *)query;
+- (BOOL)isUpdateForVersion:(NSString *)version build:(NSString *)build;
+- (NSString *)displayVersion;
 @end
 
 @interface LCSVCatalog : NSObject {
@@ -18,9 +21,11 @@
 @property(nonatomic,strong) NSURL *icon;
 @property(nonatomic,copy) NSArray<LCSVApp *> *apps;
 + (instancetype)decode:(NSData *)data address:(NSURL *)address error:(NSError **)error;
++ (instancetype)decode:(NSData *)data address:(NSURL *)address systemVersion:(NSString *)systemVersion error:(NSError **)error;
 @end
 
 NSError *LCSVError(NSString *message);
 NSURL *LCSVAddress(NSString *input);
+NSString *LCSVDisplayVersion(NSString *version, NSString *build);
 // Apply changes to the current host list, preserving unrelated native edits.
 NSArray<NSString *> *LCSVApplyChanges(NSArray<NSString *> *original, NSArray<NSDictionary *> *changes);

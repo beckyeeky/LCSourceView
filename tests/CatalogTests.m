@@ -1,8 +1,62 @@
 #import "../Sources/Catalog.h"
+#import "../Sources/Installed.h"
 
 static void Check(BOOL condition, NSString *message) {
     if (!condition) { NSLog(@"FAIL: %@", message); exit(1); }
 }
+
+static void WriteApp(NSString *root, NSString *name, NSDictionary *info, NSDictionary *settings) {
+    NSString *path = [root stringByAppendingPathComponent:name];
+    Check([NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:NULL], @"创建测试应用目录");
+    Check([info writeToFile:[path stringByAppendingPathComponent:@"Info.plist"] atomically:YES], @"写入应用版本");
+    if (settings) Check([settings writeToFile:[path stringByAppendingPathComponent:@"LCAppInfo.plist"] atomically:YES], @"写入宿主设置");
+}
+
+static void CheckUpdates(NSURL *base) {
+    NSDictionary *feed = @{@"name":@"版本源", @"apps":@[
+        @{@"name":@"Example", @"bundleIdentifier":@"test.example", @"localizedDescription":@"应用简介",
+          @"version":@"9.0", @"downloadURL":@"too-new.ipa", @"versionDescription":@"较新版本说明",
+          @"versions":@[
+              @{@"version":@"9.0", @"minOSVersion":@"99", @"downloadURL":@"too-new.ipa"},
+              @{@"version":@"8.0", @"maxOSVersion":@"15.9", @"downloadURL":@"too-old.ipa"},
+              @{@"version":@"1.10", @"buildVersion":@"10", @"minOSVersion":@"16", @"maxOSVersion":@"16.0.0",
+                @"downloadURL":@"compatible.ipa", @"localizedDescription":@"修复问题"}]},
+        @{@"name":@"Unsupported", @"bundleIdentifier":@"test.unsupported", @"version":@"2",
+          @"downloadURL":@"unsupported.ipa", @"versions":@[@{@"version":@"2", @"minOSVersion":@"99", @"downloadURL":@"unsupported.ipa"}]}]};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:feed options:0 error:NULL];
+    LCSVCatalog *catalog = [LCSVCatalog decode:data address:base systemVersion:@"16.0" error:NULL];
+    LCSVApp *app = catalog.apps.firstObject;
+    Check([app.download.lastPathComponent isEqual:@"compatible.ipa"] && [[app displayVersion] isEqual:@"1.10 (10)"], @"选取当前系统兼容的 IPA");
+    Check([app.releaseNotes isEqual:@"修复问题"] && [app.fullDescription isEqual:@"应用简介"], @"选中版本的说明独立于应用介绍");
+    Check(!catalog.apps.lastObject.download && ![catalog.apps.lastObject isUpdateForVersion:@"1" build:nil], @"不提示不兼容的 IPA 或回退到它的旧字段");
+    Check([app isUpdateForVersion:@"1.9" build:@"99"], @"优先比较版本且按数字排序");
+    Check([app isUpdateForVersion:@"v1.010.0" build:@"9"], @"同版本时比较构建号");
+    Check(![app isUpdateForVersion:@"1.10" build:@"10"] && ![app isUpdateForVersion:@"1.10" build:nil] &&
+          ![app isUpdateForVersion:@"1.11" build:@"1"], @"相同版本、缺构建号或降级不提示");
+    Check(![app isUpdateForVersion:@"latest" build:@"9"] && ![app isUpdateForVersion:nil build:@"1"], @"不可比较和缺失的版本不提示");
+
+    NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    NSString *local = [root stringByAppendingPathComponent:@"local"], *shared = [root stringByAppendingPathComponent:@"shared"];
+    NSDictionary *old = @{@"CFBundleIdentifier":@"test.example", @"CFBundleShortVersionString":@"1.9", @"CFBundleVersion":@"7"};
+    WriteApp(local, @"local-copy.app", old, nil);
+    WriteApp(shared, @"shared-copy.app", old, nil);
+    WriteApp(shared, @"renamed-copy.app", @{@"CFBundleIdentifier":@"host.id", @"CFBundleShortVersionString":@"1.10", @"CFBundleVersion":@9},
+             @{@"LCOrignalBundleIdentifier":@"test.example"});
+    WriteApp(shared, @"hidden.app", @{@"CFBundleIdentifier":@"test.hidden", @"CFBundleShortVersionString":@"1.9"}, @{@"isHidden":@(YES)});
+    WriteApp(local, @"legacy-hidden.app", @{@"CFBundleIdentifier":@"test.legacy-hidden", @"isHidden":@(YES)}, nil);
+    WriteApp(local, @"legacy.app", @{@"CFBundleIdentifier":@"host.id", @"LCBundleIdentifier":@"test.legacy", @"CFBundleVersion":@"8"}, nil);
+    WriteApp(local, @"broken.app", @{}, nil);
+    WriteApp(local, @"not-a-bundle", old, nil);
+    NSArray *directories = @[[NSURL fileURLWithPath:local], [NSURL fileURLWithPath:shared]];
+    NSDictionary *installed = LCSVReadInstalledApps(directories);
+    NSArray<LCSVInstalledVersion *> *versions = [installed objectForKey:app.bundleID];
+    Check(installed.count == 2 && versions.count == 2, @"匹配原始 ID，合并重复副本并排除隐藏或无效条目");
+    Check([[versions.firstObject displayVersion] isEqual:@"1.9 (7)"] && [[versions.lastObject displayVersion] isEqual:@"1.10 (9)"], @"读取本地和共享版本");
+    Check([LCSVInstalledVersionText([installed objectForKey:@"test.legacy"]) isEqual:@"已安装 构建 8"], @"旧包只有构建号时可显示");
+    Check([installed isEqual:LCSVReadInstalledApps(directories)], @"相同包扫描结果保持稳定");
+    Check([NSFileManager.defaultManager removeItemAtPath:root error:NULL] && LCSVReadInstalledApps(directories).count == 0, @"移除已安装包后重新扫描");
+}
+
 int main(void) {
     @autoreleasepool {
         NSURL *base = [NSURL URLWithString:@"https://example.org/repo/source.json"];
@@ -44,7 +98,8 @@ int main(void) {
         Check([LCSVApplyChanges(merged,changes) isEqual:merged], @"重复应用修改");
         Check([LCSVApplyChanges(@[@"native"],changes) isEqual:@[@"native",@"c"]], @"保留原生移除操作");
         Check([LCSVApplyChanges(@[@"a",@"b"], @[@{@"old":@"a",@"new":@"b"}]) isEqual:@[@"b"]], @"目标地址去重");
-        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds and subscription merges");
+        CheckUpdates(base);
+        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, installed IPA versions and updates");
     }
     return 0;
 }

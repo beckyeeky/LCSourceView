@@ -1,4 +1,5 @@
 #import "Catalog.h"
+#import "Installed.h"
 
 typedef void (^LCSVLoadResult)(LCSVCatalog *catalog, NSData *bytes, NSError *error);
 
@@ -13,6 +14,9 @@ typedef void (^LCSVLoadResult)(LCSVCatalog *catalog, NSData *bytes, NSError *err
 - (NSString *)errorFor:(NSString *)address;
 - (BOOL)isLoading:(NSString *)address;
 - (void)load:(NSString *)address refresh:(BOOL)refresh;
+- (void)refreshInstalledApps;
+- (NSArray<LCSVInstalledVersion *> *)installedVersionsFor:(LCSVApp *)app;
+- (BOOL)hasUpdateFor:(LCSVApp *)app;
 - (void)check:(NSString *)address completion:(LCSVLoadResult)completion;
 - (NSError *)saveOld:(NSString *)old next:(NSString *)next alias:(NSString *)alias catalog:(LCSVCatalog *)catalog bytes:(NSData *)bytes;
 - (void)remove:(NSString *)address;

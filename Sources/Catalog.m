@@ -30,9 +30,55 @@ static NSURL *ResourceURL(id value, NSURL *base) {
     return nil;
 }
 
+static NSArray<NSString *> *VersionParts(NSString *value) {
+    if ([value hasPrefix:@"v"] || [value hasPrefix:@"V"]) value = [value substringFromIndex:1];
+    if (!value.length) return nil;
+    NSCharacterSet *nonDigit = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789"] invertedSet];
+    NSArray *parts = [value componentsSeparatedByString:@"."];
+    for (NSString *part in parts) {
+        if (!part.length || [part rangeOfCharacterFromSet:nonDigit].location != NSNotFound) return nil;
+    }
+    return parts;
+}
+
+// Compare dotted numeric components without integer conversion or overflow.
+static BOOL CompareVersions(NSString *left, NSString *right, NSComparisonResult *result) {
+    NSArray *a = VersionParts(left), *b = VersionParts(right);
+    if (!a || !b) return NO;
+    for (NSUInteger i = 0; i < MAX(a.count, b.count); i++) {
+        NSString *x = i < a.count ? [a objectAtIndex:i] : @"0", *y = i < b.count ? [b objectAtIndex:i] : @"0";
+        NSUInteger xStart = 0, yStart = 0;
+        while (xStart + 1 < x.length && [x characterAtIndex:xStart] == '0') xStart++;
+        while (yStart + 1 < y.length && [y characterAtIndex:yStart] == '0') yStart++;
+        x = [x substringFromIndex:xStart]; y = [y substringFromIndex:yStart];
+        if (x.length != y.length) {
+            *result = x.length > y.length ? NSOrderedDescending : NSOrderedAscending;
+            return YES;
+        }
+        *result = [x compare:y options:NSLiteralSearch];
+        if (*result != NSOrderedSame) return YES;
+    }
+    *result = NSOrderedSame;
+    return YES;
+}
+
+static BOOL IsCompatible(NSDictionary *release, NSString *systemVersion) {
+    NSComparisonResult result;
+    if (CompareVersions(systemVersion, StringValue([release objectForKey:@"minOSVersion"]), &result) && result == NSOrderedAscending) return NO;
+    if (CompareVersions(systemVersion, StringValue([release objectForKey:@"maxOSVersion"]), &result) && result == NSOrderedDescending) return NO;
+    return YES;
+}
+
+NSString *LCSVDisplayVersion(NSString *version, NSString *build) {
+    if (!build.length || [version isEqualToString:build]) return version ?: @"";
+    return version.length ? [NSString stringWithFormat:@"%@ (%@)", version, build]
+                          : [NSString stringWithFormat:@"构建 %@", build];
+}
+
 @implementation LCSVApp
 @synthesize name = _name, bundleID = _bundleID, version = _version, summary = _summary;
 @synthesize fullDescription = _fullDescription, developer = _developer, download = _download, icon = _icon;
+@synthesize build = _build, releaseNotes = _releaseNotes;
 - (BOOL)matches:(NSString *)query {
     if (!query.length) return YES;
     for (NSString *value in @[self.name, self.bundleID, self.developer, self.summary]) {
@@ -40,11 +86,23 @@ static NSURL *ResourceURL(id value, NSURL *base) {
     }
     return NO;
 }
+- (BOOL)isUpdateForVersion:(NSString *)version build:(NSString *)build {
+    if (!self.download || !self.version.length) return NO;
+    NSComparisonResult result;
+    if (CompareVersions(self.version, version, &result)) {
+        if (result != NSOrderedSame) return result == NSOrderedDescending;
+    } else if (![self.version isEqualToString:version]) return NO;
+    return CompareVersions(self.build, build, &result) && result == NSOrderedDescending;
+}
+- (NSString *)displayVersion { return LCSVDisplayVersion(self.version, self.build); }
 @end
 
 @implementation LCSVCatalog
 @synthesize name = _name, icon = _icon, apps = _apps;
 + (instancetype)decode:(NSData *)data address:(NSURL *)address error:(NSError **)error {
+    return [self decode:data address:address systemVersion:nil error:error];
+}
++ (instancetype)decode:(NSData *)data address:(NSURL *)address systemVersion:(NSString *)systemVersion error:(NSError **)error {
     id feed = [NSJSONSerialization JSONObjectWithData:data options:0 error:error];
     if (!feed) return nil;
     if (![feed isKindOfClass:NSDictionary.class] || !StringValue([feed objectForKey:@"name"]).length ||
@@ -70,14 +128,25 @@ static NSURL *ResourceURL(id value, NSURL *base) {
         app.summary = StringValue([row objectForKey:@"subtitle"]);
         if (!app.summary.length) app.summary = app.fullDescription;
         app.version = StringValue([row objectForKey:@"version"]);
-        app.download = ResourceURL([row objectForKey:@"downloadURL"], address);
+        app.build = StringValue([row objectForKey:@"buildVersion"]);
+        app.releaseNotes = StringValue([row objectForKey:@"versionDescription"]);
+        app.download = IsCompatible(row, systemVersion) ? ResourceURL([row objectForKey:@"downloadURL"], address) : nil;
         if ([[row objectForKey:@"versions"] isKindOfClass:NSArray.class]) {
             for (id release in [row objectForKey:@"versions"]) {
                 if (![release isKindOfClass:NSDictionary.class]) continue;
                 NSURL *url = ResourceURL([release objectForKey:@"downloadURL"], address);
                 NSString *version = StringValue([release objectForKey:@"version"]);
                 if (!url || !version.length) continue;
+                // Modern feeds often mirror the latest version in the legacy fields.
+                app.download = nil;
+                if (!IsCompatible(release, systemVersion)) continue;
+                NSString *build = StringValue([release objectForKey:@"buildVersion"]);
+                NSString *notes = StringValue([release objectForKey:@"localizedDescription"]);
+                if (!notes.length && [app.version isEqualToString:version] && (!app.build.length || [app.build isEqualToString:build]))
+                    notes = app.releaseNotes;
                 app.version = version;
+                app.build = build;
+                app.releaseNotes = notes;
                 app.download = url;
                 break;
             }
