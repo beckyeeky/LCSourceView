@@ -9,6 +9,12 @@ LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部
 3. 完全退出并重新启动 LiveContainer，切到「源」。如果模块根目录中仅有这一个条目，3.8.14 的加载器会跳过加载。可在根目录新建一个空文件夹，再重启。
 4. 浏览器左上角「原生」可切回宿主页面，「源浏览器」按钮可再次进入。要停用插件，可在模块页禁用它，再重启。
 
+## 插件自动更新
+
+首次使用自更新功能时，需手动导入带此功能的 `LCSourceView.dylib` 并重签一次。之后，打开「源」首页或在首页回到前台，会自动检查本仓库的最新正式 Release。同一次启动内，自动检查至少间隔 6 小时。首页右上角的圆形下载箭头可查看当前版本、立即检查或关闭自动检查。
+
+发现新版时，首页显示目标版本。点下载箭头，选择「安装」，可先阅读更新说明，再确认「下载并安装」。插件校验 Release 附件的 SHA-256 和二进制标识，调用 LiveContainer 的证书给临时文件签名，通过系统签名验证后才替换全局模块目录中的原文件。看到安装成功提示后，完全退出并重启 LiveContainer。
+
 ## 浏览与维护
 
 - 首页按订阅列出源。点源浏览全部应用，下拉刷新。首页搜索跨源，源内搜索限定到当前源。应用菜单可切换名称排序。
@@ -23,13 +29,15 @@ LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部
 
 每次推送后，[Build LCSourceView 工作流](https://github.com/beckyeeky/LCSourceView/actions/workflows/build.yml) 会在 macOS 上运行回归测试、编译插件并检查设备架构和签名。登录 GitHub，打开 **Actions → Build LCSourceView → 对应的成功运行 → Artifacts**，可直接下载 `LCSourceView.dylib`。运行摘要提供该文件的 SHA-256。
 
+发布正式更新时，先修改 `Sources/PluginRelease.h` 中的 `LCSV_PLUGIN_VERSION`，再推送与版本对应的标签（例如 `v1.0.0`）。工作流核对标签、运行测试并构建，将通过检查的同一份 dylib 附到 GitHub Release，供设备免登录获取。
+
 需要重新编译某个分支时，可在同一工作流页面选择 **Run workflow**。工作流使用临时签名，导入后的重签仍在 LiveContainer 内完成。
 
 在安装 Xcode、iPhoneOS SDK 的 macOS 上运行：
 
 ```sh
-./scripts/test.sh
 ./scripts/build.sh
+./scripts/test.sh dist/LCSourceView.dylib
 ```
 
 Linux 交叉编译可指定 `IOS_SDKROOT` 和 `LD64_LLD`，需要 Clang、Mach-O LLD 与 Python 3。构建产物写入 `dist/LCSourceView.dylib`。

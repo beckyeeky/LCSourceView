@@ -1,5 +1,6 @@
 #import "Browser.h"
 #import "AppCell.h"
+#import "PluginUpdater.h"
 
 @interface LCSVSourceCell : UITableViewCell
 @property(nonatomic,strong) LCSVIconView *icon;
@@ -85,15 +86,19 @@
     [self.refreshControl addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storeChanged:) name:LCSVStoreChanged object:LCSVStore.shared];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
+    if (!self.address && !self.updatesOnly)
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pluginChanged:) name:LCSVPluginUpdateChanged object:LCSVPluginUpdater.shared];
     [self configureToolbar];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (!self.address && !self.updatesOnly) [LCSVPluginUpdater.shared checkManually:NO];
     [LCSVStore.shared refreshInstalledApps];
     [self applyStoreChanges];
 }
 - (void)becameActive:(NSNotification *)note {
     if (!self.viewIfLoaded.window || self.navigationController.topViewController != self) return;
+    if (!self.address && !self.updatesOnly) [LCSVPluginUpdater.shared checkManually:NO];
     [LCSVStore.shared refreshInstalledApps];
     [self applyStoreChanges];
 }
@@ -112,10 +117,44 @@
         return;
     }
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"原生" style:UIBarButtonItemStylePlain target:self action:@selector(original)];
+    LCSVPluginUpdater *updater = LCSVPluginUpdater.shared;
+    __weak LCSVBrowser *weakSelf = self;
+    UIAction *check = [UIAction actionWithTitle:@"立即检查" image:nil identifier:nil handler:^(UIAction *action) {
+        [updater checkManually:YES];
+    }];
+    if (updater.busy || updater.needsRestart) check.attributes = UIMenuElementAttributesDisabled;
+    UIAction *automatic = [UIAction actionWithTitle:@"自动检查插件更新" image:nil identifier:nil handler:^(UIAction *action) {
+        updater.automaticallyChecks = !updater.automaticallyChecks;
+    }];
+    automatic.state = updater.automaticallyChecks ? UIMenuElementStateOn : UIMenuElementStateOff;
+    NSMutableArray *actions = [NSMutableArray arrayWithObjects:check, automatic, nil];
+    LCSVPluginRelease *release = updater.availableRelease;
+    BOOL available = release && !updater.needsRestart;
+    if (available && !updater.busy) {
+        [actions insertObject:[UIAction actionWithTitle:[@"安装 " stringByAppendingString:release.tag] image:nil identifier:nil handler:^(UIAction *a) {
+            [weakSelf confirmPluginUpdate:release];
+        }] atIndex:0];
+    }
+    self.navigationItem.prompt = updater.status ?: (available ? [@"插件可更新至 " stringByAppendingString:release.tag] : nil);
+    UIMenu *pluginMenu = [UIMenu menuWithTitle:@"LCSourceView " LCSV_PLUGIN_VERSION children:actions];
+    UIBarButtonItem *plugin = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:available ? @"arrow.down.circle.fill" : @"arrow.down.circle"] menu:pluginMenu];
+    plugin.accessibilityLabel = @"插件更新";
     self.navigationItem.rightBarButtonItems = @[
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(add)],
-        [[UIBarButtonItem alloc] initWithTitle:self.managing ? @"完成" : @"管理" style:UIBarButtonItemStylePlain target:self action:@selector(manage)]
+        [[UIBarButtonItem alloc] initWithTitle:self.managing ? @"完成" : @"管理" style:UIBarButtonItemStylePlain target:self action:@selector(manage)],
+        plugin
     ];
+}
+- (void)pluginChanged:(NSNotification *)note { [self configureToolbar]; }
+- (void)confirmPluginUpdate:(LCSVPluginRelease *)release {
+    NSString *summary = [NSString stringWithFormat:@"LCSourceView %@ → %@。安装后需重启 LiveContainer。", @LCSV_PLUGIN_VERSION, release.tag];
+    NSString *message = release.notes.length ? [@[summary, release.notes] componentsJoinedByString:@"\n\n"] : summary;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"更新插件" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"下载并安装" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        [LCSVPluginUpdater.shared install:release];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)original { if (self.showOriginal) self.showOriginal(); }
 - (void)add { [self editAddress:nil]; }

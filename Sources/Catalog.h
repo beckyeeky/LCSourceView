@@ -27,6 +27,7 @@
 
 NSError *LCSVError(NSString *message);
 NSURL *LCSVAddress(NSString *input);
+BOOL LCSVCompareVersions(NSString *left, NSString *right, NSComparisonResult *result);
 NSString *LCSVDisplayVersion(NSString *version, NSString *build);
 // Apply changes to the current host list, preserving unrelated native edits.
 NSArray<NSString *> *LCSVApplyChanges(NSArray<NSString *> *original, NSArray<NSDictionary *> *changes);

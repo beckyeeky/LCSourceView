@@ -1,5 +1,6 @@
 #import "../Sources/Catalog.h"
 #import "../Sources/Installed.h"
+#import "../Sources/PluginRelease.h"
 
 static void Check(BOOL condition, NSString *message) {
     if (!condition) { NSLog(@"FAIL: %@", message); exit(1); }
@@ -76,6 +77,34 @@ static void CheckUpdates(NSURL *base) {
     Check([NSFileManager.defaultManager removeItemAtPath:root error:NULL] && LCSVReadInstalledApps(directories).count == 0, @"移除已安装包后重新扫描");
 }
 
+static void CheckPluginReleases(void) {
+    NSString *hex = [@"" stringByPaddingToLength:64 withString:@"ab" startingAtIndex:0];
+    NSString *url = @"https://github.com/beckyeeky/LCSourceView/releases/download/v1.10.0/LCSourceView.dylib";
+    NSDictionary *asset = @{@"name":@"LCSourceView.dylib", @"browser_download_url":url, @"size":@123,
+                            @"digest":[@"sha256:" stringByAppendingString:hex]};
+    NSMutableDictionary *json = [@{@"tag_name":@"v1.10.0", @"assets":@[asset], @"body":@"修复", @"draft":@(NO), @"prerelease":@(NO)} mutableCopy];
+    NSError *error = nil;
+    LCSVPluginRelease *release = [LCSVPluginRelease newerRelease:json current:@"1.9" error:&error];
+    Check(!error && [release.notes isEqual:@"修复"] && [release.digest isEqual:hex] &&
+          [release.url.absoluteString isEqual:url] && release.size == 123, @"选择正式插件更新");
+    for (NSString *current in @[@"1.10", @"2.0"])
+        Check(![LCSVPluginRelease newerRelease:json current:current error:&error] && !error, @"同版本与旧版不提示安装");
+    for (NSDictionary *change in @[@{@"tag_name":@"v1.x"}, @{@"draft":@(YES)}, @{@"prerelease":@(YES)}, @{@"assets":NSNull.null}]) {
+        NSMutableDictionary *invalid = [json mutableCopy];
+        [invalid addEntriesFromDictionary:change];
+        error = nil;
+        Check(![LCSVPluginRelease newerRelease:invalid current:@"1.0" error:&error] && error, @"拒绝无效发布");
+    }
+    for (NSDictionary *change in @[@{@"digest":@"sha256:bad"}, @{@"browser_download_url":@"https://example.com/plugin"},
+                                   @{@"name":@"other.dylib"}, @{@"size":@0}]) {
+        NSMutableDictionary *invalid = [asset mutableCopy];
+        [invalid addEntriesFromDictionary:change];
+        [json setObject:@[invalid] forKey:@"assets"];
+        error = nil;
+        Check(![LCSVPluginRelease newerRelease:json current:@"1.0" error:&error] && error, @"拒绝错误的插件附件");
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         NSURL *base = [NSURL URLWithString:@"https://example.org/repo/source.json"];
@@ -119,7 +148,8 @@ int main(void) {
         Check([LCSVApplyChanges(@[@"a",@"b"], @[@{@"old":@"a",@"new":@"b"}]) isEqual:@[@"b"]], @"目标地址去重");
         CheckRefreshContent(base);
         CheckUpdates(base);
-        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, refresh content, installed IPA versions and updates");
+        CheckPluginReleases();
+        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, refresh content, installed IPA updates, plugin releases");
     }
     return 0;
 }

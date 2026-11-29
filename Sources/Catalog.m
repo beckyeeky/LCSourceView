@@ -42,7 +42,7 @@ static NSArray<NSString *> *VersionParts(NSString *value) {
 }
 
 // Compare dotted numeric components without integer conversion or overflow.
-static BOOL CompareVersions(NSString *left, NSString *right, NSComparisonResult *result) {
+BOOL LCSVCompareVersions(NSString *left, NSString *right, NSComparisonResult *result) {
     NSArray *a = VersionParts(left), *b = VersionParts(right);
     if (!a || !b) return NO;
     for (NSUInteger i = 0; i < MAX(a.count, b.count); i++) {
@@ -64,8 +64,8 @@ static BOOL CompareVersions(NSString *left, NSString *right, NSComparisonResult 
 
 static BOOL IsCompatible(NSDictionary *release, NSString *systemVersion) {
     NSComparisonResult result;
-    if (CompareVersions(systemVersion, StringValue([release objectForKey:@"minOSVersion"]), &result) && result == NSOrderedAscending) return NO;
-    if (CompareVersions(systemVersion, StringValue([release objectForKey:@"maxOSVersion"]), &result) && result == NSOrderedDescending) return NO;
+    if (LCSVCompareVersions(systemVersion, StringValue([release objectForKey:@"minOSVersion"]), &result) && result == NSOrderedAscending) return NO;
+    if (LCSVCompareVersions(systemVersion, StringValue([release objectForKey:@"maxOSVersion"]), &result) && result == NSOrderedDescending) return NO;
     return YES;
 }
 
@@ -102,10 +102,10 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
 - (BOOL)isUpdateForVersion:(NSString *)version build:(NSString *)build {
     if (!self.download || !self.version.length) return NO;
     NSComparisonResult result;
-    if (CompareVersions(self.version, version, &result)) {
+    if (LCSVCompareVersions(self.version, version, &result)) {
         if (result != NSOrderedSame) return result == NSOrderedDescending;
     } else if (![self.version isEqualToString:version]) return NO;
-    return CompareVersions(self.build, build, &result) && result == NSOrderedDescending;
+    return LCSVCompareVersions(self.build, build, &result) && result == NSOrderedDescending;
 }
 - (NSString *)displayVersion { return LCSVDisplayVersion(self.version, self.build); }
 @end

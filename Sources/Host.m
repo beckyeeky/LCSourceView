@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "PluginInstaller.h"
 
 // Selectors exported by LiveContainer's NSUserDefaults category (utils.h).
 @interface NSUserDefaults (LCSVHostState)
@@ -126,6 +127,7 @@ __attribute__((constructor)) static void LCSVStart(void) {
         if (![host.bundlePath isEqualToString:NSBundle.mainBundle.bundlePath] ||
             ![host.infoDictionary[@"CFBundleShortVersionString"] hasPrefix:@"3.8."] || !NSClassFromString(@"LCUtils")) return;
         // TweakLoader runs before LiveContainerSwiftUIMain, before the source model snapshots defaults.
+        LCSVRecordLoadedPlugin();
         [LCSVStore commitAtHostStartup];
         dispatch_async(dispatch_get_main_queue(), ^{
             LCSVMount *mount = [LCSVMount new];

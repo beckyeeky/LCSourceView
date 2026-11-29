@@ -1,0 +1,45 @@
+#import "../Sources/PluginFile.h"
+#import <CommonCrypto/CommonDigest.h>
+
+static void Check(BOOL ok, NSString *message) {
+    if (!ok) { NSLog(@"FAIL: %@", message); exit(1); }
+}
+
+static LCSVPluginRelease *ReleaseFor(NSData *data) {
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
+    NSMutableString *digest = [NSMutableString stringWithString:@"sha256:"];
+    for (NSUInteger i = 0; i < sizeof(hash); i++) [digest appendFormat:@"%02x", hash[i]];
+    NSString *url = @"https://github.com/beckyeeky/LCSourceView/releases/download/v2/LCSourceView.dylib";
+    NSDictionary *asset = @{@"name":@"LCSourceView.dylib", @"size":@(data.length), @"digest":digest, @"browser_download_url":url};
+    NSDictionary *json = @{@"tag_name":@"v2", @"draft":@(NO), @"prerelease":@(NO), @"assets":@[asset]};
+    return [LCSVPluginRelease newerRelease:json current:@"1" error:NULL];
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        Check(argc == 3, @"需要设备产物和测试临时目录");
+        NSData *binary = [NSData dataWithContentsOfFile:@(argv[1])];
+        LCSVPluginRelease *release = ReleaseFor(binary);
+        Check(release && LCSVPluginDownloadIsValid(binary, release), @"更新器接受实际构建的设备产物");
+        NSMutableData *damaged = [binary mutableCopy];
+        ((uint8_t *)damaged.mutableBytes)[damaged.length - 1] ^= 1;
+        Check(!LCSVPluginDownloadIsValid(damaged, release), @"拒绝大小相同但摘要不同的下载");
+        ((struct mach_header_64 *)damaged.mutableBytes)->filetype = MH_EXECUTE;
+        Check(!LCSVPluginDownloadIsValid(damaged, ReleaseFor(damaged)), @"即使摘要匹配，也拒绝其他二进制类型");
+
+        NSURL *root = [NSURL fileURLWithPath:@(argv[2]) isDirectory:YES];
+        NSURL *installed = [root URLByAppendingPathComponent:@"LCSourceView.dylib"];
+        NSURL *stage = [root URLByAppendingPathComponent:@"test.pending"];
+        NSData *old = [@"old" dataUsingEncoding:NSUTF8StringEncoding];
+        Check([old writeToURL:installed atomically:YES], @"创建已有安装");
+        struct stat original;
+        Check(lstat(installed.path.fileSystemRepresentation, &original) == 0, @"记录加载的文件");
+        Check(!LCSVCommitPluginFile(stage, installed, &original) && [old isEqual:[NSData dataWithContentsOfURL:installed]], @"临时文件丢失时保留旧安装");
+        Check([binary writeToURL:stage atomically:YES] && LCSVCommitPluginFile(stage, installed, &original), @"替换确认过的安装");
+        Check([old writeToURL:stage atomically:YES] && !LCSVCommitPluginFile(stage, installed, &original) &&
+              [binary isEqual:[NSData dataWithContentsOfURL:installed]], @"过期宿主不能覆盖已更新的文件");
+        puts("PASS: plugin artifact identity, digest and atomic replacement");
+    }
+    return 0;
+}

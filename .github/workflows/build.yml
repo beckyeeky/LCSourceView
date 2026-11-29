@@ -16,11 +16,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 运行目录解析和订阅回归测试
-        run: bash scripts/test.sh
+      - name: 核对发布标签和插件内置版本
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(awk -F'"' '/^#define LCSV_PLUGIN_VERSION / {print $2}' Sources/PluginRelease.h)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ && "$GITHUB_REF_NAME" == "v$version" ]]
 
       - name: 构建并校验签名
         run: bash scripts/build.sh
+
+      - name: 运行回归测试并检查更新器能否接受构建产物
+        run: bash scripts/test.sh dist/LCSourceView.dylib
 
       - name: 检查设备架构并记录校验值
         run: |
@@ -35,3 +41,22 @@ jobs:
           path: dist/LCSourceView.dylib
           archive: false
           if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载已验证的插件
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: LCSourceView.dylib
+          path: dist
+          skip-decompress: true
+
+      - name: 发布插件更新
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/LCSourceView.dylib --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
