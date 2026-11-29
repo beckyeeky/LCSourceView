@@ -12,6 +12,24 @@ static void WriteApp(NSString *root, NSString *name, NSDictionary *info, NSDicti
     if (settings) Check([settings writeToFile:[path stringByAppendingPathComponent:@"LCAppInfo.plist"] atomically:YES], @"写入宿主设置");
 }
 
+static LCSVCatalog *DecodeRefreshFeed(NSDictionary *feed, NSURL *base, NSJSONWritingOptions options) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:feed options:options error:NULL];
+    return [LCSVCatalog decode:data address:base error:NULL];
+}
+
+static void CheckRefreshContent(NSURL *base) {
+    NSMutableDictionary *entry = [@{@"bundleIdentifier":@"test.app", @"name":@"App", @"version":@"2",
+                                    @"downloadURL":@"old.ipa", @"versionDescription":@"旧更新说明"} mutableCopy];
+    NSDictionary *feed = @{@"name":@"源", @"apps":@[entry]};
+    LCSVCatalog *original = DecodeRefreshFeed(feed, base, 0);
+    Check([original hasSameContentAs:DecodeRefreshFeed(feed, base, NSJSONWritingPrettyPrinted)], @"JSON 格式变化不需要重载源");
+    [entry setObject:@"新更新说明" forKey:@"versionDescription"];
+    Check(![original hasSameContentAs:DecodeRefreshFeed(feed, base, 0)], @"刷新后详情可读取新更新说明");
+    [entry setObject:@"旧更新说明" forKey:@"versionDescription"];
+    [entry setObject:@"new.ipa" forKey:@"downloadURL"];
+    Check(![original hasSameContentAs:DecodeRefreshFeed(feed, base, 0)], @"刷新后版本号相同时也使用新下载地址");
+}
+
 static void CheckUpdates(NSURL *base) {
     NSDictionary *feed = @{@"name":@"版本源", @"apps":@[
         @{@"name":@"Example", @"bundleIdentifier":@"test.example", @"localizedDescription":@"应用简介",
@@ -53,6 +71,7 @@ static void CheckUpdates(NSURL *base) {
     Check(installed.count == 2 && versions.count == 2, @"匹配原始 ID，合并重复副本并排除隐藏或无效条目");
     Check([[versions.firstObject displayVersion] isEqual:@"1.9 (7)"] && [[versions.lastObject displayVersion] isEqual:@"1.10 (9)"], @"读取本地和共享版本");
     Check([LCSVInstalledVersionText([installed objectForKey:@"test.legacy"]) isEqual:@"已安装 构建 8"], @"旧包只有构建号时可显示");
+    Check(LCSVHasUpdate(app, versions) && !LCSVHasUpdate(app, nil), @"只对已安装的旧版本显示更新");
     Check([installed isEqual:LCSVReadInstalledApps(directories)], @"相同包扫描结果保持稳定");
     Check([NSFileManager.defaultManager removeItemAtPath:root error:NULL] && LCSVReadInstalledApps(directories).count == 0, @"移除已安装包后重新扫描");
 }
@@ -98,8 +117,9 @@ int main(void) {
         Check([LCSVApplyChanges(merged,changes) isEqual:merged], @"重复应用修改");
         Check([LCSVApplyChanges(@[@"native"],changes) isEqual:@[@"native",@"c"]], @"保留原生移除操作");
         Check([LCSVApplyChanges(@[@"a",@"b"], @[@{@"old":@"a",@"new":@"b"}]) isEqual:@[@"b"]], @"目标地址去重");
+        CheckRefreshContent(base);
         CheckUpdates(base);
-        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, installed IPA versions and updates");
+        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, refresh content, installed IPA versions and updates");
     }
     return 0;
 }

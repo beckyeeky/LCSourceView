@@ -36,12 +36,28 @@
 }
 @end
 
+@interface LCSVUpdatesCell : UITableViewCell
+@end
+@implementation LCSVUpdatesCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)identifier {
+    if (!(self = [super initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:identifier])) return nil;
+    self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    self.textLabel.text = @"可更新";
+    self.imageView.image = [UIImage systemImageNamed:@"arrow.down.circle"];
+    return self;
+}
+@end
+
 @interface LCSVBrowser () <UISearchResultsUpdating>
 @property(nonatomic,copy) NSString *address;
 @property(nonatomic,strong) UISearchController *search;
 @property(nonatomic,copy) NSArray<NSString *> *sections;
 @property(nonatomic,copy) NSArray<NSArray<LCSVApp *> *> *rows;
-@property(nonatomic) BOOL alphabetical, managing, showsSources, updatesOnly, loading, updateCheckFailed;
+@property(nonatomic,copy) NSArray<NSString *> *sectionNames, *refreshingAddresses;
+@property(nonatomic,copy) NSDictionary<NSString *, NSDictionary *> *sourceRows;
+@property(nonatomic,copy) NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed;
+@property(nonatomic,copy) NSString *footer, *renderedQuery;
+@property(nonatomic) BOOL alphabetical, managing, showsSources, updatesOnly, storeUpdateScheduled;
 @property(nonatomic) NSUInteger updateCount;
 @end
 
@@ -64,21 +80,22 @@
     self.tableView.estimatedRowHeight = 80;
     [self.tableView registerClass:LCSVSourceCell.class forCellReuseIdentifier:@"source"];
     [self.tableView registerClass:LCSVAppCell.class forCellReuseIdentifier:@"app"];
+    [self.tableView registerClass:LCSVUpdatesCell.class forCellReuseIdentifier:@"updates"];
     self.refreshControl = [UIRefreshControl new];
     [self.refreshControl addTarget:self action:@selector(refresh) forControlEvents:UIControlEventValueChanged];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storeChanged:) name:LCSVStoreChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storeChanged:) name:LCSVStoreChanged object:LCSVStore.shared];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     [self configureToolbar];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     [LCSVStore.shared refreshInstalledApps];
-    [self rebuild];
+    [self applyStoreChanges];
 }
 - (void)becameActive:(NSNotification *)note {
     if (!self.viewIfLoaded.window || self.navigationController.topViewController != self) return;
     [LCSVStore.shared refreshInstalledApps];
-    [self rebuild];
+    [self applyStoreChanges];
 }
 - (void)configureToolbar {
     if (self.updatesOnly) return;
@@ -118,64 +135,157 @@
     [self configureToolbar]; [self rebuild];
 }
 - (void)refresh {
-    [LCSVStore.shared refreshInstalledApps];
-    NSArray *urls = self.address ? @[self.address] : LCSVStore.shared.addresses;
-    for (NSString *url in urls) [LCSVStore.shared load:url refresh:YES];
-    if (!urls.count) [self.refreshControl endRefreshing];
-    [self rebuild];
+    if (self.refreshingAddresses) return;
+    LCSVStore *store = LCSVStore.shared;
+    NSArray *urls = self.address ? @[self.address] : store.addresses;
+    if (!urls.count) { [self.refreshControl endRefreshing]; return; }
+    self.refreshingAddresses = urls;
+    [store refreshInstalledApps];
+    for (NSString *url in urls) [store load:url refresh:YES];
 }
-- (void)updateSearchResultsForSearchController:(UISearchController *)controller { [self rebuild]; }
+- (void)updateSearchResultsForSearchController:(UISearchController *)controller {
+    if (![self.renderedQuery isEqualToString:self.query]) [self rebuild];
+}
 - (NSString *)query {
-    return [self.search.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return [self.search.searchBar.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
 }
-- (void)storeChanged:(NSNotification *)note { [self rebuild]; }
+- (void)storeChanged:(NSNotification *)note { [self scheduleStoreUpdate]; }
+- (void)scheduleStoreUpdate {
+    if (self.storeUpdateScheduled) return;
+    self.storeUpdateScheduled = YES;
+    dispatch_time_t when = self.tableView.hasUncommittedUpdates ? dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10) : DISPATCH_TIME_NOW;
+    __weak LCSVBrowser *weakSelf = self;
+    dispatch_after(when, dispatch_get_main_queue(), ^{
+        LCSVBrowser *self = weakSelf;
+        self.storeUpdateScheduled = NO;
+        if (!self.viewIfLoaded.window || self.navigationController.topViewController != self) return;
+        if (self.tableView.hasUncommittedUpdates) [self scheduleStoreUpdate];
+        else [self applyStoreChanges];
+    });
+}
+- (void)applyStoreChanges {
+    if (self.refreshingAddresses) {
+        LCSVStore *store = LCSVStore.shared;
+        if (store.isScanningInstalled) return;
+        NSArray *subscribed = store.addresses;
+        for (NSString *url in self.refreshingAddresses) {
+            if ([subscribed containsObject:url] && [store isLoading:url]) return;
+        }
+        self.refreshingAddresses = nil;
+    }
+    [self rebuild];
+    if (self.refreshControl.isRefreshing) [self.refreshControl endRefreshing];
+}
 - (void)rebuild {
     LCSVStore *store = LCSVStore.shared;
-    NSArray *all = store.addresses;
+    NSArray<NSString *> *all = store.addresses;
     if (self.address && ![all containsObject:self.address]) {
         if (!self.presentedViewController && self.navigationController.topViewController == self)
             [self.navigationController popViewControllerAnimated:NO];
         return;
     }
-    self.title = self.address ? [store nameFor:self.address] : (self.updatesOnly ? @"可更新" : @"源");
+    NSString *title = self.address ? [store nameFor:self.address] : (self.updatesOnly ? @"可更新" : @"源");
+    if (![self.title isEqualToString:title]) self.title = title;
     NSString *query = self.query;
-    self.showsSources = !self.address && !self.updatesOnly && !query.length;
-    NSMutableArray *sections = [NSMutableArray array], *rows = [NSMutableArray array];
-    NSMutableSet *updates = [NSMutableSet new];
+    BOOL showsSources = !self.address && !self.updatesOnly && !query.length;
+    NSMutableArray<NSString *> *sections = [NSMutableArray new], *sectionNames = [NSMutableArray new];
+    NSMutableArray<NSArray<LCSVApp *> *> *rows = [NSMutableArray new];
+    NSMutableDictionary<NSString *, NSDictionary *> *sourceRows = [NSMutableDictionary new];
+    NSMutableSet<NSString *> *updates = [NSMutableSet new];
+    NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed = store.installed;
+    BOOL updatesOnly = self.updatesOnly;
+    NSPredicate *filter = nil;
+    if (updatesOnly || query.length) {
+        filter = [NSPredicate predicateWithBlock:^BOOL(LCSVApp *app, NSDictionary *bindings) {
+            return (!updatesOnly || LCSVHasUpdate(app, installed[app.bundleID])) && [app matches:query];
+        }];
+    }
     BOOL loading = NO, updateCheckFailed = NO;
     for (NSString *url in self.address ? @[self.address] : all) {
         [store load:url refresh:NO];
         if ([store isLoading:url]) loading = YES;
         if (self.updatesOnly && [store errorFor:url]) updateCheckFailed = YES;
-        NSArray *apps = [store catalogFor:url].apps ?: @[];
-        if (self.showsSources) {
-            if (!self.managing) {
-                for (LCSVApp *app in apps) if ([store hasUpdateFor:app]) [updates addObject:app.bundleID];
+        LCSVCatalog *catalog = [store catalogFor:url];
+        NSArray<LCSVApp *> *apps = catalog.apps ?: @[];
+        if (showsSources) {
+            NSString *count = catalog ? [NSString stringWithFormat:@"%lu 个应用", (unsigned long)apps.count] : @"正在读取…";
+            NSString *error = [store errorFor:url];
+            NSString *status = error ? (catalog ? [count stringByAppendingString:@" · 刷新失败"] : error) : count;
+            NSMutableDictionary *source = [@{@"name":[store nameFor:url], @"status":status} mutableCopy];
+            if (catalog.icon) source[@"icon"] = catalog.icon;
+            sourceRows[url] = source;
+            if (!self.managing && installed.count) {
+                for (LCSVApp *app in apps) if (LCSVHasUpdate(app, installed[app.bundleID])) [updates addObject:app.bundleID];
             }
             continue;
         }
-        if (self.updatesOnly) {
-            apps = [apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LCSVApp *app, NSDictionary *bindings) {
-                return [store hasUpdateFor:app];
-            }]];
-        }
-        if (query.length) {
-            apps = [apps filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LCSVApp *app, NSDictionary *bindings) {
-                return [app matches:query];
-            }]];
-        }
+        if (filter) apps = [apps filteredArrayUsingPredicate:filter];
         if (self.alphabetical) apps = [apps sortedArrayUsingComparator:^NSComparisonResult(LCSVApp *a, LCSVApp *b) {
             return [a.name localizedStandardCompare:b.name];
         }];
         if (!self.address && !apps.count) continue;
         [sections addObject:url]; [rows addObject:apps];
+        [sectionNames addObject:self.address ? @"应用" : [store nameFor:url]];
     }
-    self.sections = self.showsSources ? all : sections; self.rows = rows;
+    NSString *footer = nil;
+    if (showsSources) {
+        if (store.hasPendingChanges) footer = @"订阅变更将在下次启动时同步到原生列表。";
+        else if (!all.count) footer = @"轻点右上角的 ＋ 添加源。";
+        else if (self.managing) footer = @"点选源进行编辑，拖动右侧手柄排序。";
+    } else {
+        NSString *problem = self.address ? [store errorFor:self.address] : nil;
+        if (self.updatesOnly && !rows.count && loading) footer = @"正在检查更新…";
+        else if (self.updatesOnly && updateCheckFailed) footer = @"部分订阅未能刷新。下拉可重试。";
+        else if (self.updatesOnly && !rows.count && !query.length) footer = @"没有可更新的应用";
+        else if (problem) footer = [NSString stringWithFormat:@"刷新失败：%@。下拉可重试。", problem];
+        else if (self.address && ![store catalogFor:self.address]) footer = @"正在读取源…";
+        else if (!rows.lastObject.count) footer = @"没有匹配的应用";
+    }
+
+    NSArray<NSString *> *nextSections = showsSources ? all : sections;
+    BOOL reload = self.showsSources != showsSources || ![self.sections isEqualToArray:nextSections] ||
+                  ![self.sectionNames isEqualToArray:sectionNames] ||
+                  (self.updateCount > 0) != (updates.count > 0) ||
+                  (self.footer != footer && ![self.footer isEqualToString:footer]);
+    if (!reload && !showsSources) {
+        for (NSUInteger section = 0; section < rows.count; section++) {
+            if (self.rows[section].count != rows[section].count) { reload = YES; break; }
+        }
+    }
+
+    NSMutableArray<NSIndexPath *> *changedRows = [NSMutableArray new];
+    if (!reload && showsSources) {
+        if (self.updateCount != updates.count) [changedRows addObject:[NSIndexPath indexPathForRow:0 inSection:0]];
+        NSUInteger section = updates.count ? 1 : 0;
+        [nextSections enumerateObjectsUsingBlock:^(NSString *url, NSUInteger row, BOOL *stop) {
+            if (![self.sourceRows[url] isEqualToDictionary:sourceRows[url]])
+                [changedRows addObject:[NSIndexPath indexPathForRow:row inSection:section]];
+        }];
+    } else if (!reload) {
+        [rows enumerateObjectsUsingBlock:^(NSArray<LCSVApp *> *apps, NSUInteger section, BOOL *stop) {
+            NSArray<LCSVApp *> *previous = self.rows[section];
+            if (previous == apps && self.installed == installed) return;
+            [apps enumerateObjectsUsingBlock:^(LCSVApp *app, NSUInteger row, BOOL *stopRows) {
+                NSArray *oldVersions = self.installed[previous[row].bundleID], *newVersions = installed[app.bundleID];
+                if (![previous[row] isEqual:app] || (oldVersions != newVersions && ![oldVersions isEqualToArray:newVersions]))
+                    [changedRows addObject:[NSIndexPath indexPathForRow:row inSection:section]];
+            }];
+        }];
+    }
+
+    self.showsSources = showsSources;
+    self.sections = nextSections;
+    self.sectionNames = sectionNames;
+    self.rows = rows;
+    self.sourceRows = sourceRows;
     self.updateCount = updates.count;
-    self.loading = loading;
-    self.updateCheckFailed = updateCheckFailed;
-    if (!loading) [self.refreshControl endRefreshing];
-    [self.tableView reloadData];
+    self.installed = installed;
+    self.footer = footer;
+    self.renderedQuery = query;
+    if (reload || changedRows.count) [UIView performWithoutAnimation:^{
+        if (reload) [self.tableView reloadData];
+        else [self.tableView reconfigureRowsAtIndexPaths:changedRows];
+    }];
 }
 - (BOOL)isUpdateEntrySection:(NSInteger)section { return self.showsSources && self.updateCount && section == 0; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)view {
@@ -190,56 +300,30 @@
     if ([self isUpdateEntrySection:section]) return nil;
     if (self.showsSources) return [NSString stringWithFormat:@"已订阅 · %lu", (unsigned long)self.sections.count];
     if (!self.sections.count) return nil;
-    NSString *name = self.address ? @"应用" : [LCSVStore.shared nameFor:self.sections[section]];
-    return [NSString stringWithFormat:@"%@ · %lu", name, (unsigned long)self.rows[section].count];
+    return [NSString stringWithFormat:@"%@ · %lu", self.sectionNames[section], (unsigned long)self.rows[section].count];
 }
 - (NSString *)tableView:(UITableView *)view titleForFooterInSection:(NSInteger)section {
-    if ([self isUpdateEntrySection:section]) return nil;
-    if (self.showsSources) {
-        if (LCSVStore.shared.hasPendingChanges) return @"订阅变更将在下次启动时同步到原生列表。";
-        if (!self.sections.count) return @"轻点右上角的 ＋ 添加源。";
-        if (self.managing) return @"点选源进行编辑，拖动右侧手柄排序。";
-        return nil;
-    }
-    if (self.updatesOnly) {
-        if (!self.rows.count && self.loading) return @"正在检查更新…";
-        if (self.updateCheckFailed && section == (NSInteger)MAX(1, self.rows.count) - 1) return @"部分订阅未能刷新。下拉可重试。";
-        if (!self.rows.count && !self.query.length) return @"没有可更新的应用";
-    }
-    if (self.address) {
-        NSString *problem = [LCSVStore.shared errorFor:self.address];
-        if (problem) return [NSString stringWithFormat:@"刷新失败：%@。下拉可重试。", problem];
-        if (![LCSVStore.shared catalogFor:self.address]) return @"正在读取源…";
-    }
-    if (!self.rows.count || !self.rows[section].count) return @"没有匹配的应用";
-    return nil;
+    return section == [self numberOfSectionsInTableView:view] - 1 ? self.footer : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)view cellForRowAtIndexPath:(NSIndexPath *)path {
-    LCSVStore *store = LCSVStore.shared;
     if ([self isUpdateEntrySection:path.section]) {
-        UITableViewCell *cell = [view dequeueReusableCellWithIdentifier:@"updates"];
-        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"updates"];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.textLabel.text = @"可更新";
-        cell.imageView.image = [UIImage systemImageNamed:@"arrow.down.circle"];
+        UITableViewCell *cell = [view dequeueReusableCellWithIdentifier:@"updates" forIndexPath:path];
         cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个应用", (unsigned long)self.updateCount];
         return cell;
     }
     if (self.showsSources) {
         LCSVSourceCell *cell = [view dequeueReusableCellWithIdentifier:@"source" forIndexPath:path];
-        NSString *url = self.sections[path.row];
-        LCSVCatalog *catalog = [store catalogFor:url];
-        cell.name.text = [store nameFor:url];
-        NSString *count = catalog ? [NSString stringWithFormat:@"%lu 个应用", (unsigned long)catalog.apps.count] : @"正在读取…";
-        NSString *error = [store errorFor:url];
-        cell.count.text = error ? (catalog ? [count stringByAppendingString:@" · 刷新失败"] : error) : count;
-        [cell.icon load:catalog.icon placeholder:@"books.vertical"];
+        NSDictionary *source = self.sourceRows[self.sections[path.row]];
+        cell.name.text = source[@"name"];
+        cell.count.text = source[@"status"];
+        [cell.icon load:source[@"icon"] placeholder:@"books.vertical"];
         return cell;
     }
     LCSVAppCell *cell = [view dequeueReusableCellWithIdentifier:@"app" forIndexPath:path];
     __weak LCSVBrowser *weakSelf = self;
     LCSVApp *app = self.rows[path.section][path.row];
-    [cell showApp:app installed:[store installedVersionsFor:app] update:[store hasUpdateFor:app]
+    NSArray *versions = self.installed[app.bundleID];
+    [cell showApp:app installed:versions update:LCSVHasUpdate(app, versions)
           install:^(LCSVApp *selected) { [weakSelf install:selected]; }];
     return cell;
 }
@@ -258,9 +342,10 @@
     } else {
         LCSVApp *app = self.rows[path.section][path.row];
         LCSVStore *store = LCSVStore.shared;
-        BOOL update = [store hasUpdateFor:app];
+        NSArray *versions = self.installed[app.bundleID];
+        BOOL update = LCSVHasUpdate(app, versions);
         NSMutableArray *parts = [NSMutableArray arrayWithObjects:[store nameFor:self.sections[path.section]], app.bundleID, nil];
-        NSString *installed = LCSVInstalledVersionText([store installedVersionsFor:app]);
+        NSString *installed = LCSVInstalledVersionText(versions);
         if (installed) [parts addObject:installed];
         NSString *target = [app displayVersion];
         if (target.length) [parts addObject:[NSString stringWithFormat:@"%@ %@", update ? @"可更新至" : @"源版本", target]];

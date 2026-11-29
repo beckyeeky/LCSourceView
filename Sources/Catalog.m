@@ -75,10 +75,23 @@ NSString *LCSVDisplayVersion(NSString *version, NSString *build) {
                           : [NSString stringWithFormat:@"构建 %@", build];
 }
 
+static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
+
 @implementation LCSVApp
 @synthesize name = _name, bundleID = _bundleID, version = _version, summary = _summary;
 @synthesize fullDescription = _fullDescription, developer = _developer, download = _download, icon = _icon;
 @synthesize build = _build, releaseNotes = _releaseNotes;
+- (BOOL)isEqual:(id)object {
+    if (object == self) return YES;
+    if (![object isKindOfClass:LCSVApp.class]) return NO;
+    LCSVApp *other = object;
+    return EqualValues(self.bundleID, other.bundleID) && EqualValues(self.name, other.name) &&
+        EqualValues(self.version, other.version) && EqualValues(self.build, other.build) &&
+        EqualValues(self.download, other.download) && EqualValues(self.icon, other.icon) &&
+        EqualValues(self.summary, other.summary) && EqualValues(self.fullDescription, other.fullDescription) &&
+        EqualValues(self.releaseNotes, other.releaseNotes) && EqualValues(self.developer, other.developer);
+}
+- (NSUInteger)hash { return self.bundleID.hash; }
 - (BOOL)matches:(NSString *)query {
     if (!query.length) return YES;
     for (NSString *value in @[self.name, self.bundleID, self.developer, self.summary]) {
@@ -99,6 +112,10 @@ NSString *LCSVDisplayVersion(NSString *version, NSString *build) {
 
 @implementation LCSVCatalog
 @synthesize name = _name, icon = _icon, apps = _apps;
+- (BOOL)hasSameContentAs:(LCSVCatalog *)other {
+    return self == other || (other && EqualValues(self.name, other.name) &&
+        EqualValues(self.icon, other.icon) && EqualValues(self.apps, other.apps));
+}
 + (instancetype)decode:(NSData *)data address:(NSURL *)address error:(NSError **)error {
     return [self decode:data address:address systemVersion:nil error:error];
 }

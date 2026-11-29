@@ -20,6 +20,7 @@
 @property(nonatomic,copy) NSString *name;
 @property(nonatomic,strong) NSURL *icon;
 @property(nonatomic,copy) NSArray<LCSVApp *> *apps;
+- (BOOL)hasSameContentAs:(LCSVCatalog *)other;
 + (instancetype)decode:(NSData *)data address:(NSURL *)address error:(NSError **)error;
 + (instancetype)decode:(NSData *)data address:(NSURL *)address systemVersion:(NSString *)systemVersion error:(NSError **)error;
 @end

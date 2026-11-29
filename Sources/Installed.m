@@ -20,6 +20,13 @@
 - (NSUInteger)hash { return self.version.hash ^ self.build.hash; }
 @end
 
+BOOL LCSVHasUpdate(LCSVApp *app, NSArray<LCSVInstalledVersion *> *versions) {
+    for (LCSVInstalledVersion *installed in versions) {
+        if ([app isUpdateForVersion:installed.version build:installed.build]) return YES;
+    }
+    return NO;
+}
+
 NSString *LCSVInstalledVersionText(NSArray<LCSVInstalledVersion *> *versions) {
     if (!versions.count) return nil;
     NSMutableArray *labels = [NSMutableArray new];

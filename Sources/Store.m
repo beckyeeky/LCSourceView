@@ -46,7 +46,8 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
 @property(nonatomic,strong) NSMutableDictionary *catalogs, *errors, *inflight, *lastFetch;
 @property(nonatomic,strong) dispatch_queue_t io;
 @property(nonatomic,copy) NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed;
-@property(nonatomic) BOOL scanningInstalled, rescanInstalled;
+@property(nonatomic,getter=isScanningInstalled) BOOL scanningInstalled;
+@property(nonatomic) BOOL rescanInstalled;
 @end
 
 @implementation LCSVStore
@@ -97,7 +98,7 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
     if (self.scanningInstalled) { self.rescanInstalled = YES; return; }
     self.scanningInstalled = YES;
     NSArray *directories = InstalledDirectories();
-    dispatch_async(self.io, ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSDictionary *installed = LCSVReadInstalledApps(directories);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.scanningInstalled = NO;
@@ -106,21 +107,11 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
                 [self refreshInstalledApps];
                 return;
             }
-            if (![self.installed isEqualToDictionary:installed]) {
-                self.installed = installed;
-                [self announce];
-            }
+            if (![self.installed isEqualToDictionary:installed]) self.installed = installed;
+            // A pull-to-refresh can be waiting for the scan even when the versions match.
+            [self announce];
         });
     });
-}
-- (NSArray<LCSVInstalledVersion *> *)installedVersionsFor:(LCSVApp *)app {
-    return self.installed[app.bundleID] ?: @[];
-}
-- (BOOL)hasUpdateFor:(LCSVApp *)app {
-    for (LCSVInstalledVersion *installed in [self installedVersionsFor:app]) {
-        if ([app isUpdateForVersion:installed.version build:installed.build]) return YES;
-    }
-    return NO;
 }
 - (void)writeCache:(NSData *)data address:(NSString *)address {
     dispatch_async(self.io, ^{
@@ -131,13 +122,17 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
     });
 }
 - (void)check:(NSString *)address completion:(LCSVLoadResult)completion {
+    [self check:address previous:nil completion:completion];
+}
+- (void)check:(NSString *)address previous:(LCSVCatalog *)previous completion:(LCSVLoadResult)completion {
     NSURL *url = LCSVAddress(address);
     void (^decode)(NSData *, NSError *) = ^(NSData *data, NSError *error) {
         dispatch_async(self.io, ^{
             NSError *problem = error;
             LCSVCatalog *catalog = data && !problem ? [LCSVCatalog decode:data address:url systemVersion:SystemVersion() error:&problem] : nil;
             if (!catalog && !problem) problem = LCSVError(@"未收到源数据。");
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(catalog, data, problem); });
+            LCSVCatalog *result = [catalog hasSameContentAs:previous] ? previous : catalog;
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(result, data, problem); });
         });
     };
     if (!url) { decode(nil, LCSVError(@"订阅地址无效。")); return; }
@@ -167,7 +162,7 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
     self.inflight[address] = ticket;
     void (^fetch)(void) = ^{
         self.lastFetch[address] = @(NSProcessInfo.processInfo.systemUptime);
-        [self check:address completion:^(LCSVCatalog *catalog, NSData *data, NSError *error) {
+        [self check:address previous:self.catalogs[address] completion:^(LCSVCatalog *catalog, NSData *data, NSError *error) {
             if (self.inflight[address] != ticket) return;
             [self.inflight removeObjectForKey:address];
             if (catalog) {
