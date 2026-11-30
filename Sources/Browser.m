@@ -49,6 +49,10 @@
 }
 @end
 
+typedef NS_ENUM(NSUInteger, LCSVAppSort) {
+    LCSVAppSortSource, LCSVAppSortName, LCSVAppSortUpdated
+};
+
 @interface LCSVBrowser () <UISearchResultsUpdating>
 @property(nonatomic,copy) NSString *address;
 @property(nonatomic,strong) UISearchController *search;
@@ -58,7 +62,8 @@
 @property(nonatomic,copy) NSDictionary<NSString *, NSDictionary *> *sourceRows;
 @property(nonatomic,copy) NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed;
 @property(nonatomic,copy) NSString *footer, *renderedQuery;
-@property(nonatomic) BOOL alphabetical, managing, showsSources, updatesOnly, storeUpdateScheduled;
+@property(nonatomic) LCSVAppSort sortOrder;
+@property(nonatomic) BOOL managing, showsSources, updatesOnly, storeUpdateScheduled;
 @property(nonatomic) NSUInteger updateCount;
 @end
 
@@ -102,18 +107,30 @@
     [LCSVStore.shared refreshInstalledApps];
     [self applyStoreChanges];
 }
+- (UIAction *)sortAction:(NSString *)title order:(LCSVAppSort)order {
+    __weak LCSVBrowser *weakSelf = self;
+    UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(UIAction *a) {
+        weakSelf.sortOrder = order;
+        [weakSelf configureToolbar];
+        [weakSelf rebuild];
+    }];
+    action.state = self.sortOrder == order ? UIMenuElementStateOn : UIMenuElementStateOff;
+    return action;
+}
 - (void)configureToolbar {
-    if (self.updatesOnly) return;
-    if (self.address) {
-        __weak LCSVBrowser *weakSelf = self;
-        UIBarButtonItem *menu = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] menu:[UIMenu menuWithChildren:@[
-            [UIAction actionWithTitle:self.alphabetical ? @"使用源内顺序" : @"按名称排序" image:nil identifier:nil handler:^(UIAction *a) {
-                weakSelf.alphabetical = !weakSelf.alphabetical; [weakSelf configureToolbar]; [weakSelf rebuild];
-            }],
-            [UIAction actionWithTitle:@"刷新此源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf refresh]; }],
-            [UIAction actionWithTitle:@"编辑源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf editAddress:weakSelf.address]; }]
-        ]]];
-        self.navigationItem.rightBarButtonItem = menu;
+    if (self.address || self.updatesOnly) {
+        NSMutableArray *items = [NSMutableArray arrayWithArray:@[
+            [self sortAction:@"源内顺序" order:LCSVAppSortSource],
+            [self sortAction:@"按名称排序" order:LCSVAppSortName],
+            [self sortAction:@"按更新时间排序" order:LCSVAppSortUpdated]
+        ]];
+        if (self.address) {
+            __weak LCSVBrowser *weakSelf = self;
+            [items addObject:[UIAction actionWithTitle:@"刷新此源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf refresh]; }]];
+            [items addObject:[UIAction actionWithTitle:@"编辑源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf editAddress:weakSelf.address]; }]];
+        }
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
+                                                                                   menu:[UIMenu menuWithChildren:items]];
         return;
     }
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"原生" style:UIBarButtonItemStylePlain target:self action:@selector(original)];
@@ -259,8 +276,8 @@
             continue;
         }
         if (filter) apps = [apps filteredArrayUsingPredicate:filter];
-        if (self.alphabetical) apps = [apps sortedArrayUsingComparator:^NSComparisonResult(LCSVApp *a, LCSVApp *b) {
-            return [a.name localizedStandardCompare:b.name];
+        if (self.sortOrder != LCSVAppSortSource) apps = [apps sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(LCSVApp *a, LCSVApp *b) {
+            return self.sortOrder == LCSVAppSortUpdated ? [a compareNewestFirst:b] : [a.name localizedStandardCompare:b.name];
         }];
         if (!self.address && !apps.count) continue;
         [sections addObject:url]; [rows addObject:apps];

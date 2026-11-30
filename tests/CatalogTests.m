@@ -31,6 +31,34 @@ static void CheckRefreshContent(NSURL *base) {
     Check(![original hasSameContentAs:DecodeRefreshFeed(feed, base, 0)], @"刷新后版本号相同时也使用新下载地址");
 }
 
+static void CheckUpdateDates(NSURL *base) {
+    NSMutableDictionary *modern = [@{@"name":@"Modern", @"bundleIdentifier":@"modern", @"version":@"3",
+        @"versionDate":@"2030-01-01", @"versions":@[
+            @{@"version":@"3", @"downloadURL":@"3.ipa", @"date":@"2030-01-01", @"minOSVersion":@"99"},
+            @{@"version":@"2", @"downloadURL":@"2.ipa", @"date":@"2026-11-30T08:00:00.125+08:00"}]} mutableCopy];
+    NSMutableDictionary *legacy = [@{@"name":@"Legacy", @"bundleIdentifier":@"legacy", @"versionDate":@"2026-11-30"} mutableCopy];
+    NSDictionary *feed = @{@"name":@"日期", @"apps":@[legacy, modern,
+        @{@"name":@"Same", @"bundleIdentifier":@"same", @"versionDate":@"2026-11-30T00:00:00Z"},
+        @{@"name":@"Bad", @"bundleIdentifier":@"bad", @"versionDate":@"2026-02-30"},
+        @{@"name":@"Unknown", @"bundleIdentifier":@"unknown"}]};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:feed options:0 error:NULL];
+    LCSVCatalog *catalog = [LCSVCatalog decode:data address:base systemVersion:@"16" error:NULL];
+    LCSVApp *day = [catalog.apps objectAtIndex:0], *newer = [catalog.apps objectAtIndex:1], *same = [catalog.apps objectAtIndex:2];
+    LCSVApp *bad = [catalog.apps objectAtIndex:3], *missing = catalog.apps.lastObject;
+    Check(day.updateDate && [day.updateDate isEqual:same.updateDate] && [same compareNewestFirst:day] == NSOrderedSame, @"旧式日期与 UTC 时间等价");
+    Check(newer.updateDate && fabs([newer.updateDate timeIntervalSinceDate:day.updateDate] - 0.125) < 0.001 &&
+          [newer compareNewestFirst:day] == NSOrderedAscending, @"选中兼容版本并按含时区和毫秒的发布时间倒序");
+    Check(!bad.updateDate && !missing.updateDate && [bad compareNewestFirst:day] == NSOrderedDescending &&
+          [day compareNewestFirst:missing] == NSOrderedAscending && [bad compareNewestFirst:missing] == NSOrderedSame, @"无效和缺失日期均排在末尾");
+    [modern setObject:@[@{@"version":@"2", @"downloadURL":@"2.ipa"}] forKey:@"versions"];
+    LCSVCatalog *undated = DecodeRefreshFeed(feed, base, 0);
+    Check(![(LCSVApp *)[undated.apps objectAtIndex:1] updateDate], @"缺少日期时不借用其他版本的日期");
+    [modern setObject:@"2" forKey:@"version"];
+    Check([(LCSVApp *)[DecodeRefreshFeed(feed, base, 0).apps objectAtIndex:1] updateDate] != nil, @"同版本可回退到旧式日期");
+    [legacy setObject:@"2026-12-01" forKey:@"versionDate"];
+    Check(![day isEqual:DecodeRefreshFeed(feed, base, 0).apps.firstObject], @"仅变更日期也能触发目录刷新");
+}
+
 static void CheckUpdates(NSURL *base) {
     NSDictionary *feed = @{@"name":@"版本源", @"apps":@[
         @{@"name":@"Example", @"bundleIdentifier":@"test.example", @"localizedDescription":@"应用简介",
@@ -148,8 +176,9 @@ int main(void) {
         Check([LCSVApplyChanges(@[@"a",@"b"], @[@{@"old":@"a",@"new":@"b"}]) isEqual:@[@"b"]], @"目标地址去重");
         CheckRefreshContent(base);
         CheckUpdates(base);
+        CheckUpdateDates(base);
         CheckPluginReleases();
-        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, refresh content, installed IPA updates, plugin releases");
+        puts("PASS: 500 apps, search, summaries, URLs, malformed feeds, subscription merges, refresh content, update dates, installed IPA updates, plugin releases");
     }
     return 0;
 }

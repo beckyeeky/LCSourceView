@@ -3,10 +3,13 @@
 @interface LCSVApp : NSObject {
     NSString *_name, *_bundleID, *_version, *_build, *_releaseNotes, *_summary, *_fullDescription, *_developer;
     NSURL *_download, *_icon;
+    NSDate *_updateDate;
 }
 @property(nonatomic,copy) NSString *name, *bundleID, *version, *summary, *fullDescription, *developer;
 @property(nonatomic,copy) NSString *build, *releaseNotes;
 @property(nonatomic,strong) NSURL *download, *icon;
+@property(nonatomic,copy) NSDate *updateDate;
+- (NSComparisonResult)compareNewestFirst:(LCSVApp *)other;
 - (BOOL)matches:(NSString *)query;
 - (BOOL)isUpdateForVersion:(NSString *)version build:(NSString *)build;
 - (NSString *)displayVersion;

@@ -30,6 +30,26 @@ static NSURL *ResourceURL(id value, NSURL *base) {
     return nil;
 }
 
+// Keep one formatter per format for this decode, including when multiple feeds load in parallel.
+static NSDate *ReleaseDate(id value, NSMutableDictionary<NSString *, NSDateFormatter *> *formatters) {
+    NSString *text = StringValue(value);
+    if (!text.length) return nil;
+    NSString *format = @"yyyy-MM-dd";
+    if (text.length != 10) {
+        format = [text containsString:@"."] ? @"yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX" : @"yyyy-MM-dd'T'HH:mm:ssXXXXX";
+    }
+    NSDateFormatter *formatter = [formatters objectForKey:format];
+    if (!formatter) {
+        formatter = [NSDateFormatter new];
+        formatter.locale = [[NSLocale alloc] initWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.timeZone = [NSTimeZone timeZoneForSecondsFromGMT:0];
+        formatter.dateFormat = format;
+        formatter.lenient = NO;
+        [formatters setObject:formatter forKey:format];
+    }
+    return [formatter dateFromString:text];
+}
+
 static NSArray<NSString *> *VersionParts(NSString *value) {
     if ([value hasPrefix:@"v"] || [value hasPrefix:@"V"]) value = [value substringFromIndex:1];
     if (!value.length) return nil;
@@ -80,7 +100,7 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
 @implementation LCSVApp
 @synthesize name = _name, bundleID = _bundleID, version = _version, summary = _summary;
 @synthesize fullDescription = _fullDescription, developer = _developer, download = _download, icon = _icon;
-@synthesize build = _build, releaseNotes = _releaseNotes;
+@synthesize build = _build, releaseNotes = _releaseNotes, updateDate = _updateDate;
 - (BOOL)isEqual:(id)object {
     if (object == self) return YES;
     if (![object isKindOfClass:LCSVApp.class]) return NO;
@@ -89,9 +109,14 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
         EqualValues(self.version, other.version) && EqualValues(self.build, other.build) &&
         EqualValues(self.download, other.download) && EqualValues(self.icon, other.icon) &&
         EqualValues(self.summary, other.summary) && EqualValues(self.fullDescription, other.fullDescription) &&
-        EqualValues(self.releaseNotes, other.releaseNotes) && EqualValues(self.developer, other.developer);
+        EqualValues(self.updateDate, other.updateDate) && EqualValues(self.releaseNotes, other.releaseNotes) && EqualValues(self.developer, other.developer);
 }
 - (NSUInteger)hash { return self.bundleID.hash; }
+- (NSComparisonResult)compareNewestFirst:(LCSVApp *)other {
+    if (!self.updateDate) return other.updateDate ? NSOrderedDescending : NSOrderedSame;
+    if (!other.updateDate) return NSOrderedAscending;
+    return [other.updateDate compare:self.updateDate];
+}
 - (BOOL)matches:(NSString *)query {
     if (!query.length) return YES;
     for (NSString *value in @[self.name, self.bundleID, self.developer, self.summary]) {
@@ -131,6 +156,7 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
     catalog.name = StringValue([feed objectForKey:@"name"]);
     catalog.icon = ResourceURL([feed objectForKey:@"iconURL"], address);
     NSMutableArray *apps = [NSMutableArray array];
+    NSMutableDictionary *dateFormatters = [NSMutableDictionary new];
     for (id row in [feed objectForKey:@"apps"]) {
         if (![row isKindOfClass:NSDictionary.class]) continue;
         if (!StringValue([row objectForKey:@"name"]).length || !StringValue([row objectForKey:@"bundleIdentifier"]).length) continue;
@@ -147,7 +173,9 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
         app.version = StringValue([row objectForKey:@"version"]);
         app.build = StringValue([row objectForKey:@"buildVersion"]);
         app.releaseNotes = StringValue([row objectForKey:@"versionDescription"]);
-        app.download = IsCompatible(row, systemVersion) ? ResourceURL([row objectForKey:@"downloadURL"], address) : nil;
+        BOOL compatibleLegacy = IsCompatible(row, systemVersion);
+        app.download = compatibleLegacy ? ResourceURL([row objectForKey:@"downloadURL"], address) : nil;
+        id date = compatibleLegacy ? [row objectForKey:@"versionDate"] : nil;
         if ([[row objectForKey:@"versions"] isKindOfClass:NSArray.class]) {
             for (id release in [row objectForKey:@"versions"]) {
                 if (![release isKindOfClass:NSDictionary.class]) continue;
@@ -156,11 +184,13 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
                 if (!url || !version.length) continue;
                 // Modern feeds often mirror the latest version in the legacy fields.
                 app.download = nil;
-                if (!IsCompatible(release, systemVersion)) continue;
+                if (!IsCompatible(release, systemVersion)) { date = nil; continue; }
                 NSString *build = StringValue([release objectForKey:@"buildVersion"]);
                 NSString *notes = StringValue([release objectForKey:@"localizedDescription"]);
-                if (!notes.length && [app.version isEqualToString:version] && (!app.build.length || [app.build isEqualToString:build]))
-                    notes = app.releaseNotes;
+                BOOL matchesLegacy = [app.version isEqualToString:version] && (!app.build.length || [app.build isEqualToString:build]);
+                if (!notes.length && matchesLegacy) notes = app.releaseNotes;
+                date = [release objectForKey:@"date"];
+                if (!StringValue(date).length && matchesLegacy) date = [row objectForKey:@"versionDate"];
                 app.version = version;
                 app.build = build;
                 app.releaseNotes = notes;
@@ -168,6 +198,7 @@ static BOOL EqualValues(id a, id b) { return a == b || [a isEqual:b]; }
                 break;
             }
         }
+        app.updateDate = ReleaseDate(date, dateFormatters);
         [apps addObject:app];
     }
     catalog.apps = apps;
