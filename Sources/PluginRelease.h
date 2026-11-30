@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-#define LCSV_PLUGIN_VERSION "1.0.0"
+#define LCSV_PLUGIN_VERSION "1.0.1"
 
 @interface LCSVPluginRelease : NSObject {
     NSString *_tag, *_notes, *_digest;

@@ -4,7 +4,7 @@ LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部
 
 ## 安装
 
-1. 下载 `LCSourceView.dylib`，在 LiveContainer「模块」的全局根目录导入，并使用模块页的签名操作重签。
+1. 下载[最新正式版 LCSourceView.dylib](https://github.com/beckyeeky/LCSourceView/releases/latest/download/LCSourceView.dylib)，在 LiveContainer「模块」的全局根目录导入，并使用模块页的签名操作重签。
 2. 在「设置」底部连点版本号五次，进入开发者设置，打开「Load Tweaks to LiveContainer Itself」。
 3. 完全退出并重新启动 LiveContainer，切到「源」。如果模块根目录中仅有这一个条目，3.8.14 的加载器会跳过加载。可在根目录新建一个空文件夹，再重启。
 4. 浏览器左上角「原生」可切回宿主页面，「源浏览器」按钮可再次进入。要停用插件，可在模块页禁用它，再重启。
@@ -29,7 +29,7 @@ LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部
 
 每次推送后，[Build LCSourceView 工作流](https://github.com/beckyeeky/LCSourceView/actions/workflows/build.yml) 会在 macOS 上运行回归测试、编译插件并检查设备架构和签名。登录 GitHub，打开 **Actions → Build LCSourceView → 对应的成功运行 → Artifacts**，可直接下载 `LCSourceView.dylib`。运行摘要提供该文件的 SHA-256。
 
-发布正式更新时，先修改 `Sources/PluginRelease.h` 中的 `LCSV_PLUGIN_VERSION`，再推送与版本对应的标签（例如 `v1.0.0`）。工作流核对标签、运行测试并构建，将通过检查的同一份 dylib 附到 GitHub Release，供设备免登录获取。
+每次提交到 `main` 都发布正式版。提交时递增 `Sources/PluginRelease.h` 中的 `LCSV_PLUGIN_VERSION`，为该提交创建对应的版本标签（例如 `v1.0.1`），将 `main` 和标签一同推送。工作流核对标签、运行测试并构建，将通过检查的 dylib 附到 GitHub Release，供设备免登录下载和检查更新。
 
 需要重新编译某个分支时，可在同一工作流页面选择 **Run workflow**。工作流使用临时签名，导入后的重签仍在 LiveContainer 内完成。
 
