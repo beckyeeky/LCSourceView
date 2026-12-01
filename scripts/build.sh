@@ -14,6 +14,16 @@ else
   sdk=${IOS_SDKROOT:?Set IOS_SDKROOT to an iPhoneOS SDK directory}
   cc=${CC:-clang}
 fi
+# The baseline host already links libarchive. Some Xcode iPhoneOS SDKs omit its stub.
+if [[ -e "$sdk/usr/lib/libarchive.tbd" ]]; then
+  frameworks+=(-larchive)
+elif [[ $(uname -s) == Darwin ]]; then
+  for symbol in archive_read_{new,support_format_zip,open_filename,next_header,data_into_fd,free} archive_entry_{pathname,filetype,perm,hardlink}; do
+    frameworks+=(-Xlinker -U -Xlinker "_$symbol")
+  done
+else
+  frameworks+=(-larchive)
+fi
 objects=()
 for source in Sources/*.m; do
   object="$stage/$(basename "$source" .m).o"

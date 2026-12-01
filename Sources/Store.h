@@ -23,3 +23,4 @@ typedef void (^LCSVLoadResult)(LCSVCatalog *catalog, NSData *bytes, NSError *err
 - (void)setOrder:(NSArray<NSString *> *)order;
 @end
 extern NSNotificationName const LCSVStoreChanged;
+NSArray<NSURL *> *LCSVInstalledDirectories(void);

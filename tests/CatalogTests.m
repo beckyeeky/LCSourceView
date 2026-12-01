@@ -97,9 +97,16 @@ static void CheckUpdates(NSURL *base) {
     NSArray *directories = @[[NSURL fileURLWithPath:local], [NSURL fileURLWithPath:shared]];
     NSDictionary *installed = LCSVReadInstalledApps(directories);
     NSArray<LCSVInstalledVersion *> *versions = [installed objectForKey:app.bundleID];
-    Check(installed.count == 2 && versions.count == 2, @"匹配原始 ID，合并重复副本并排除隐藏或无效条目");
-    Check([[versions.firstObject displayVersion] isEqual:@"1.9 (7)"] && [[versions.lastObject displayVersion] isEqual:@"1.10 (9)"], @"读取本地和共享版本");
+    Check(installed.count == 2 && versions.count == 3, @"匹配原始 ID，保留每个可更新副本并排除隐藏或无效条目");
+    Check([[versions.firstObject displayVersion] isEqual:@"1.9 (7)"] && [[[versions objectAtIndex:1] displayVersion] isEqual:@"1.10 (9)"], @"读取本地和共享版本");
     Check([LCSVInstalledVersionText([installed objectForKey:@"test.legacy"]) isEqual:@"已安装 构建 8"], @"旧包只有构建号时可显示");
+    Check(![versions.firstObject.bundleURL isEqual:versions.lastObject.bundleURL] &&
+          [LCSVInstalledVersionText(versions) isEqual:@"已安装 1.9 (7)、1.10 (9)"], @"相同版本的不同副本单独安装，显示去重");
+    LCSVApp *newest = [LCSVApp new];
+    newest.bundleID = app.bundleID; newest.version = @"1.11"; newest.download = app.download;
+    LCSVApp *tie = [LCSVApp new];
+    tie.bundleID = newest.bundleID; tie.version = newest.version; tie.download = [NSURL URLWithString:@"https://other.example/app.ipa"];
+    Check([LCSVPreferredUpdates(@[app, newest, tie, catalog.apps.lastObject], installed) isEqual:@[newest]], @"跨源选择最高兼容版本，同版保留首个订阅");
     Check(LCSVHasUpdate(app, versions) && !LCSVHasUpdate(app, nil), @"只对已安装的旧版本显示更新");
     Check([installed isEqual:LCSVReadInstalledApps(directories)], @"相同包扫描结果保持稳定");
     Check([NSFileManager.defaultManager removeItemAtPath:root error:NULL] && LCSVReadInstalledApps(directories).count == 0, @"移除已安装包后重新扫描");

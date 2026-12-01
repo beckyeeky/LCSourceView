@@ -1,4 +1,5 @@
 #import "Browser.h"
+#import "AppUpdater.h"
 #import "PluginInstaller.h"
 
 // Selectors exported by LiveContainer's NSUserDefaults category (utils.h).
@@ -129,6 +130,7 @@ __attribute__((constructor)) static void LCSVStart(void) {
         // TweakLoader runs before LiveContainerSwiftUIMain, before the source model snapshots defaults.
         LCSVRecordLoadedPlugin();
         [LCSVStore commitAtHostStartup];
+        [LCSVAppUpdater activateAtHostStartup];
         dispatch_async(dispatch_get_main_queue(), ^{
             LCSVMount *mount = [LCSVMount new];
             NSTimer *timer = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t) { [mount tick]; }];

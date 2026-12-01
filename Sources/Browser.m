@@ -1,5 +1,6 @@
 #import "Browser.h"
 #import "AppCell.h"
+#import "AppUpdater.h"
 #import "PluginUpdater.h"
 
 @interface LCSVSourceCell : UITableViewCell
@@ -61,10 +62,12 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
 @property(nonatomic,copy) NSArray<NSString *> *sectionNames, *refreshingAddresses;
 @property(nonatomic,copy) NSDictionary<NSString *, NSDictionary *> *sourceRows;
 @property(nonatomic,copy) NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed;
-@property(nonatomic,copy) NSString *footer, *renderedQuery;
+@property(nonatomic,copy) NSString *footer, *renderedQuery, *updateEntryText;
 @property(nonatomic) LCSVAppSort sortOrder;
 @property(nonatomic) BOOL managing, showsSources, updatesOnly, storeUpdateScheduled;
-@property(nonatomic) NSUInteger updateCount;
+@property(nonatomic) BOOL hasUpdateEntry, actionsBusy, scanning;
+@property(nonatomic,strong) UIBarButtonItem *updateAllButton;
+@property(nonatomic,copy) NSArray<LCSVApp *> *allUpdates;
 @end
 
 @implementation LCSVBrowser
@@ -93,6 +96,7 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
     if (!self.address && !self.updatesOnly)
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(pluginChanged:) name:LCSVPluginUpdateChanged object:LCSVPluginUpdater.shared];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(storeChanged:) name:LCSVAppUpdateChanged object:LCSVAppUpdater.shared];
     [self configureToolbar];
 }
 - (void)viewWillAppear:(BOOL)animated {
@@ -129,8 +133,23 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
             [items addObject:[UIAction actionWithTitle:@"刷新此源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf refresh]; }]];
             [items addObject:[UIAction actionWithTitle:@"编辑源" image:nil identifier:nil handler:^(UIAction *a) { [weakSelf editAddress:weakSelf.address]; }]];
         }
-        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
+        if (self.updatesOnly) {
+            LCSVAppUpdater *updater = LCSVAppUpdater.shared;
+            __weak LCSVBrowser *weakSelf = self;
+            UIAction *automatic = [UIAction actionWithTitle:@"自动更新全部 App" image:nil identifier:nil handler:^(UIAction *action) {
+                updater.automaticallyUpdates = !updater.automaticallyUpdates;
+                [weakSelf configureToolbar];
+                [weakSelf rebuild];
+            }];
+            automatic.state = updater.automaticallyUpdates ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [items addObject:automatic];
+        }
+        UIBarButtonItem *menu = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
                                                                                    menu:[UIMenu menuWithChildren:items]];
+        if (self.updatesOnly) {
+            self.updateAllButton = [[UIBarButtonItem alloc] initWithTitle:@"全部更新" style:UIBarButtonItemStylePlain target:self action:@selector(updateAll)];
+            self.navigationItem.rightBarButtonItems = @[menu, self.updateAllButton];
+        } else self.navigationItem.rightBarButtonItem = menu;
         return;
     }
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"原生" style:UIBarButtonItemStylePlain target:self action:@selector(original)];
@@ -173,6 +192,7 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+- (void)updateAll { [LCSVAppUpdater.shared start:self.allUpdates automatic:NO]; }
 - (void)original { if (self.showOriginal) self.showOriginal(); }
 - (void)add { [self editAddress:nil]; }
 - (void)editAddress:(NSString *)url {
@@ -247,7 +267,6 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     NSMutableArray<NSString *> *sections = [NSMutableArray new], *sectionNames = [NSMutableArray new];
     NSMutableArray<NSArray<LCSVApp *> *> *rows = [NSMutableArray new];
     NSMutableDictionary<NSString *, NSDictionary *> *sourceRows = [NSMutableDictionary new];
-    NSMutableSet<NSString *> *updates = [NSMutableSet new];
     NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed = store.installed;
     BOOL updatesOnly = self.updatesOnly;
     NSPredicate *filter = nil;
@@ -256,6 +275,9 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
             return (!updatesOnly || LCSVHasUpdate(app, installed[app.bundleID])) && [app matches:query];
         }];
     }
+    LCSVAppUpdater *appUpdater = LCSVAppUpdater.shared;
+    NSMutableArray *candidates = [NSMutableArray new];
+    NSMutableArray *freshCandidates = [NSMutableArray new];
     BOOL loading = NO, updateCheckFailed = NO;
     for (NSString *url in self.address ? @[self.address] : all) {
         [store load:url refresh:NO];
@@ -263,6 +285,12 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
         if (self.updatesOnly && [store errorFor:url]) updateCheckFailed = YES;
         LCSVCatalog *catalog = [store catalogFor:url];
         NSArray<LCSVApp *> *apps = catalog.apps ?: @[];
+        if (!self.address && installed.count) {
+            for (LCSVApp *app in apps) if (LCSVHasUpdate(app, installed[app.bundleID])) {
+                [candidates addObject:app];
+                if (appUpdater.automaticallyUpdates && ![store errorFor:url]) [freshCandidates addObject:app];
+            }
+        }
         if (showsSources) {
             NSString *count = catalog ? [NSString stringWithFormat:@"%lu 个应用", (unsigned long)apps.count] : @"正在读取…";
             NSString *error = [store errorFor:url];
@@ -270,9 +298,6 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
             NSMutableDictionary *source = [@{@"name":[store nameFor:url], @"status":status} mutableCopy];
             if (catalog.icon) source[@"icon"] = catalog.icon;
             sourceRows[url] = source;
-            if (!self.managing && installed.count) {
-                for (LCSVApp *app in apps) if (LCSVHasUpdate(app, installed[app.bundleID])) [updates addObject:app.bundleID];
-            }
             continue;
         }
         if (filter) apps = [apps filteredArrayUsingPredicate:filter];
@@ -298,10 +323,18 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
         else if (!rows.lastObject.count) footer = @"没有匹配的应用";
     }
 
+    self.allUpdates = [appUpdater availableUpdates:candidates];
+    self.updateAllButton.enabled = self.allUpdates.count && !appUpdater.busy && !appUpdater.signerUnavailable && !loading && !store.scanningInstalled;
+    if (self.address || self.updatesOnly)
+        self.navigationItem.prompt = appUpdater.status.length ? [appUpdater.status componentsSeparatedByString:@"\n"].firstObject : nil;
+    if (!appUpdater.busy && appUpdater.status.length) footer = footer.length ? [@[appUpdater.status, footer] componentsJoinedByString:@"\n"] : appUpdater.status;
+    BOOL hasUpdateEntry = showsSources && !self.managing;
+    NSString *entryText = appUpdater.busy ? appUpdater.status : [NSString stringWithFormat:@"%lu 个应用", (unsigned long)self.allUpdates.count];
     NSArray<NSString *> *nextSections = showsSources ? all : sections;
+    BOOL actionsChanged = self.actionsBusy != appUpdater.busy || self.scanning != store.scanningInstalled;
     BOOL reload = self.showsSources != showsSources || ![self.sections isEqualToArray:nextSections] ||
                   ![self.sectionNames isEqualToArray:sectionNames] ||
-                  (self.updateCount > 0) != (updates.count > 0) ||
+                  self.hasUpdateEntry != hasUpdateEntry ||
                   (self.footer != footer && ![self.footer isEqualToString:footer]);
     if (!reload && !showsSources) {
         for (NSUInteger section = 0; section < rows.count; section++) {
@@ -311,8 +344,8 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
 
     NSMutableArray<NSIndexPath *> *changedRows = [NSMutableArray new];
     if (!reload && showsSources) {
-        if (self.updateCount != updates.count) [changedRows addObject:[NSIndexPath indexPathForRow:0 inSection:0]];
-        NSUInteger section = updates.count ? 1 : 0;
+        if (hasUpdateEntry && ![self.updateEntryText isEqual:entryText]) [changedRows addObject:[NSIndexPath indexPathForRow:0 inSection:0]];
+        NSUInteger section = hasUpdateEntry ? 1 : 0;
         [nextSections enumerateObjectsUsingBlock:^(NSString *url, NSUInteger row, BOOL *stop) {
             if (![self.sourceRows[url] isEqualToDictionary:sourceRows[url]])
                 [changedRows addObject:[NSIndexPath indexPathForRow:row inSection:section]];
@@ -320,10 +353,10 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     } else if (!reload) {
         [rows enumerateObjectsUsingBlock:^(NSArray<LCSVApp *> *apps, NSUInteger section, BOOL *stop) {
             NSArray<LCSVApp *> *previous = self.rows[section];
-            if (previous == apps && self.installed == installed) return;
+            if (!actionsChanged && previous == apps && self.installed == installed) return;
             [apps enumerateObjectsUsingBlock:^(LCSVApp *app, NSUInteger row, BOOL *stopRows) {
                 NSArray *oldVersions = self.installed[previous[row].bundleID], *newVersions = installed[app.bundleID];
-                if (![previous[row] isEqual:app] || (oldVersions != newVersions && ![oldVersions isEqualToArray:newVersions]))
+                if (actionsChanged || ![previous[row] isEqual:app] || (oldVersions != newVersions && ![oldVersions isEqualToArray:newVersions]))
                     [changedRows addObject:[NSIndexPath indexPathForRow:row inSection:section]];
             }];
         }];
@@ -334,7 +367,10 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     self.sectionNames = sectionNames;
     self.rows = rows;
     self.sourceRows = sourceRows;
-    self.updateCount = updates.count;
+    self.updateEntryText = entryText;
+    self.hasUpdateEntry = hasUpdateEntry;
+    self.actionsBusy = appUpdater.busy;
+    self.scanning = store.scanningInstalled;
     self.installed = installed;
     self.footer = footer;
     self.renderedQuery = query;
@@ -342,10 +378,12 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
         if (reload) [self.tableView reloadData];
         else [self.tableView reconfigureRowsAtIndexPaths:changedRows];
     }];
+    if (appUpdater.automaticallyUpdates && !loading && !store.scanningInstalled && self.viewIfLoaded.window)
+        [appUpdater start:freshCandidates automatic:YES];
 }
-- (BOOL)isUpdateEntrySection:(NSInteger)section { return self.showsSources && self.updateCount && section == 0; }
+- (BOOL)isUpdateEntrySection:(NSInteger)section { return self.hasUpdateEntry && section == 0; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)view {
-    return self.showsSources ? (self.updateCount ? 2 : 1) : MAX(1, self.sections.count);
+    return self.showsSources ? (self.hasUpdateEntry ? 2 : 1) : MAX(1, self.sections.count);
 }
 - (NSInteger)tableView:(UITableView *)view numberOfRowsInSection:(NSInteger)section {
     if ([self isUpdateEntrySection:section]) return 1;
@@ -364,7 +402,7 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
 - (UITableViewCell *)tableView:(UITableView *)view cellForRowAtIndexPath:(NSIndexPath *)path {
     if ([self isUpdateEntrySection:path.section]) {
         UITableViewCell *cell = [view dequeueReusableCellWithIdentifier:@"updates" forIndexPath:path];
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu 个应用", (unsigned long)self.updateCount];
+        cell.detailTextLabel.text = self.updateEntryText;
         return cell;
     }
     if (self.showsSources) {
@@ -379,7 +417,11 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
     __weak LCSVBrowser *weakSelf = self;
     LCSVApp *app = self.rows[path.section][path.row];
     NSArray *versions = self.installed[app.bundleID];
-    [cell showApp:app installed:versions update:LCSVHasUpdate(app, versions)
+    BOOL update = LCSVHasUpdate(app, versions);
+    BOOL pending = update && ![LCSVAppUpdater.shared canPrepareUpdate:app];
+    NSString *action = pending ? @"待重启" : (update ? @"更新" : (versions.count ? @"已安装" : @"安装"));
+    BOOL enabled = app.download && !self.actionsBusy && !self.scanning && !(update && LCSVAppUpdater.shared.signerUnavailable) && !pending && (update || !versions.count);
+    [cell showApp:app installed:versions update:update title:action enabled:enabled
           install:^(LCSVApp *selected) { [weakSelf install:selected]; }];
     return cell;
 }
@@ -411,12 +453,23 @@ typedef NS_ENUM(NSUInteger, LCSVAppSort) {
             [parts addObject:app.fullDescription];
         UIAlertController *detail = [UIAlertController alertControllerWithTitle:app.name message:[parts componentsJoinedByString:@"\n\n"] preferredStyle:UIAlertControllerStyleAlert];
         [detail addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-        if (app.download) [detail addAction:[UIAlertAction actionWithTitle:update ? @"更新" : @"安装"
+        if (app.download && !self.actionsBusy && !self.scanning && ((!LCSVAppUpdater.shared.signerUnavailable && [LCSVAppUpdater.shared canPrepareUpdate:app]) || !versions.count)) [detail addAction:[UIAlertAction actionWithTitle:update ? @"更新" : @"安装"
                                                                    style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { [self install:app]; }]];
+        if (versions.count && app.download && !self.actionsBusy) [detail addAction:[UIAlertAction actionWithTitle:@"宿主安装选项…" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self openHostInstaller:app];
+        }]];
         [self presentViewController:detail animated:YES completion:nil];
     }
 }
 - (void)install:(LCSVApp *)app {
+    NSArray *installed = LCSVStore.shared.installed[app.bundleID];
+    if (installed.count || self.installed[app.bundleID].count) {
+        [LCSVAppUpdater.shared start:@[app] automatic:NO];
+        return;
+    }
+    if (!LCSVStore.shared.isScanningInstalled) [self openHostInstaller:app];
+}
+- (void)openHostInstaller:(LCSVApp *)app {
     NSDictionary *type = [NSBundle.mainBundle.infoDictionary[@"CFBundleURLTypes"] firstObject];
     NSString *scheme = [type[@"CFBundleURLSchemes"] firstObject];
     NSURLComponents *link = [NSURLComponents new];

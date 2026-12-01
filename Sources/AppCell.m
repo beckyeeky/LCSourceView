@@ -93,7 +93,7 @@ static UILabel *RowLabel(UIFontTextStyle style, UIColor *color) {
     return self;
 }
 - (void)showApp:(LCSVApp *)app installed:(NSArray<LCSVInstalledVersion *> *)installed
-         update:(BOOL)update install:(void (^)(LCSVApp *))install {
+         update:(BOOL)update title:(NSString *)action enabled:(BOOL)enabled install:(void (^)(LCSVApp *))install {
     _app = app; _install = [install copy];
     _name.text = app.name;
     NSString *target = [app displayVersion];
@@ -105,8 +105,7 @@ static UILabel *RowLabel(UIFontTextStyle style, UIColor *color) {
     }
     _summary.text = app.summary;
     _summary.hidden = !app.summary.length;
-    _button.enabled = app.download != nil;
-    NSString *action = update ? @"更新" : @"安装";
+    _button.enabled = enabled;
     UIButtonConfiguration *style = _button.configuration;
     style.title = action;
     _button.configuration = style;

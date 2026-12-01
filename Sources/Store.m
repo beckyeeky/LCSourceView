@@ -19,7 +19,7 @@ static NSString *SystemVersion(void) {
     return [NSString stringWithFormat:@"%ld.%ld.%ld", (long)version.majorVersion, (long)version.minorVersion, (long)version.patchVersion];
 }
 
-static NSArray<NSURL *> *InstalledDirectories(void) {
+NSArray<NSURL *> *LCSVInstalledDirectories(void) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSURL *documents = [files URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSMutableArray *directories = [NSMutableArray new];
@@ -97,7 +97,7 @@ static NSURL *CacheURL(NSString *address, BOOL native) {
 - (void)refreshInstalledApps {
     if (self.scanningInstalled) { self.rescanInstalled = YES; return; }
     self.scanningInstalled = YES;
-    NSArray *directories = InstalledDirectories();
+    NSArray *directories = LCSVInstalledDirectories();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSDictionary *installed = LCSVReadInstalledApps(directories);
         dispatch_async(dispatch_get_main_queue(), ^{

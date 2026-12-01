@@ -9,5 +9,5 @@
 
 @interface LCSVAppCell : UITableViewCell
 - (void)showApp:(LCSVApp *)app installed:(NSArray<LCSVInstalledVersion *> *)installed
-         update:(BOOL)update install:(void (^)(LCSVApp *))install;
+         update:(BOOL)update title:(NSString *)action enabled:(BOOL)enabled install:(void (^)(LCSVApp *))install;
 @end

@@ -2,11 +2,12 @@
 #import "Catalog.h"
 
 @implementation LCSVInstalledVersion
-@synthesize version = _version, build = _build;
-- (instancetype)initWithVersion:(NSString *)version build:(NSString *)build {
+@synthesize version = _version, build = _build, bundleURL = _bundleURL;
+- (instancetype)initWithVersion:(NSString *)version build:(NSString *)build url:(NSURL *)url {
     if ((self = [super init])) {
         _version = [version copy];
         _build = [build copy];
+        _bundleURL = [url copy];
     }
     return self;
 }
@@ -15,9 +16,9 @@
     if (object == self) return YES;
     if (![object isKindOfClass:LCSVInstalledVersion.class]) return NO;
     LCSVInstalledVersion *other = object;
-    return [self.version isEqualToString:other.version] && [self.build isEqualToString:other.build];
+    return [self.bundleURL isEqual:other.bundleURL] && [self.version isEqualToString:other.version] && [self.build isEqualToString:other.build];
 }
-- (NSUInteger)hash { return self.version.hash ^ self.build.hash; }
+- (NSUInteger)hash { return self.bundleURL.hash ^ self.version.hash ^ self.build.hash; }
 @end
 
 BOOL LCSVHasUpdate(LCSVApp *app, NSArray<LCSVInstalledVersion *> *versions) {
@@ -29,12 +30,12 @@ BOOL LCSVHasUpdate(LCSVApp *app, NSArray<LCSVInstalledVersion *> *versions) {
 
 NSString *LCSVInstalledVersionText(NSArray<LCSVInstalledVersion *> *versions) {
     if (!versions.count) return nil;
-    NSMutableArray *labels = [NSMutableArray new];
+    NSMutableOrderedSet *labels = [NSMutableOrderedSet new];
     for (LCSVInstalledVersion *version in versions) {
         NSString *label = [version displayVersion];
         [labels addObject:label.length ? label : @"版本未知"];
     }
-    return [@"已安装 " stringByAppendingString:[labels componentsJoinedByString:@"、"]];
+    return [@"已安装 " stringByAppendingString:[labels.array componentsJoinedByString:@"、"]];
 }
 
 static NSString *PlistString(id value) {
@@ -63,7 +64,7 @@ NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *LCSVReadInstalledAp
             if (!bundleID.length) continue;
             NSString *version = PlistString([info objectForKey:@"CFBundleShortVersionString"]);
             NSString *build = PlistString([info objectForKey:@"CFBundleVersion"]);
-            LCSVInstalledVersion *installed = [[LCSVInstalledVersion alloc] initWithVersion:version build:build];
+            LCSVInstalledVersion *installed = [[LCSVInstalledVersion alloc] initWithVersion:version build:build url:[NSURL fileURLWithPath:path isDirectory:YES]];
             NSMutableOrderedSet *versions = [byBundle objectForKey:bundleID];
             if (!versions) {
                 versions = [NSMutableOrderedSet new];
@@ -75,4 +76,17 @@ NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *LCSVReadInstalledAp
     NSMutableDictionary *result = [NSMutableDictionary new];
     for (NSString *bundleID in byBundle) [result setObject:[byBundle objectForKey:bundleID].array forKey:bundleID];
     return result.copy;
+}
+
+NSArray<LCSVApp *> *LCSVPreferredUpdates(NSArray<LCSVApp *> *apps, NSDictionary<NSString *, NSArray<LCSVInstalledVersion *> *> *installed) {
+    NSMutableArray *order = [NSMutableArray new];
+    NSMutableDictionary *best = [NSMutableDictionary new];
+    for (LCSVApp *app in apps) {
+        if (!LCSVHasUpdate(app, [installed objectForKey:app.bundleID])) continue;
+        LCSVApp *previous = [best objectForKey:app.bundleID];
+        if (!previous) [order addObject:app.bundleID];
+        if (!previous || [app isUpdateForVersion:previous.version build:previous.build])
+            [best setObject:app forKey:app.bundleID];
+    }
+    return [best objectsForKeys:order notFoundMarker:NSNull.null];
 }
