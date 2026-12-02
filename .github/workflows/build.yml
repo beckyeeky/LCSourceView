@@ -59,4 +59,17 @@ jobs:
       - name: 发布插件更新
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/LCSourceView.dylib --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          binary=dist/LCSourceView.dylib
+          notes=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME")
+          jq -r '.body' <<< "$notes" > dist/release-notes.md
+          jq -n --arg tag "$GITHUB_REF_NAME" \
+            --rawfile body dist/release-notes.md \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/LCSourceView.dylib" \
+            --arg digest "sha256:$(sha256sum "$binary" | cut -d ' ' -f 1)" \
+            --argjson size "$(stat -c '%s' "$binary")" \
+            '{tag_name: $tag, draft: false, prerelease: false, body: $body,
+              assets: [{name: "LCSourceView.dylib", browser_download_url: $url, digest: $digest, size: $size}]}' \
+            > dist/LCSourceView-update.json
+          gh release create "$GITHUB_REF_NAME" "$binary" dist/LCSourceView-update.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$(jq -r '.name' <<< "$notes")" --notes-file dist/release-notes.md

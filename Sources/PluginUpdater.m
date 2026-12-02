@@ -4,6 +4,8 @@
 
 NSNotificationName const LCSVPluginUpdateChanged = @"LCSourceView.PluginUpdateChanged";
 static NSString *const DisableChecks = @"LCSourceView.DisablePluginUpdateChecks";
+static NSString *const ReleaseManifestURL = @"https://github.com/beckyeeky/LCSourceView/releases/latest/download/LCSourceView-update.json";
+static NSString *const LegacyReleaseURL = @"https://api.github.com/repos/beckyeeky/LCSourceView/releases/latest";
 
 @interface LCSVPluginUpdater ()
 @property(nonatomic,strong) LCSVPluginRelease *availableRelease;
@@ -35,17 +37,27 @@ static NSString *const DisableChecks = @"LCSourceView.DisablePluginUpdateChecks"
     self.busy = YES;
     self.status = manual ? @"正在检查插件更新…" : nil;
     [self changed];
-    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/beckyeeky/LCSourceView/releases/latest"];
+    [self fetchRelease:YES manual:manual];
+}
+
+- (void)fetchRelease:(BOOL)useManifest manual:(BOOL)manual {
+    NSURL *url = [NSURL URLWithString:useManifest ? ReleaseManifestURL : LegacyReleaseURL];
     NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
     [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *networkError) {
         NSInteger code = [(NSHTTPURLResponse *)response statusCode];
+        // Older formal releases predate the manifest.
+        if (useManifest && !networkError && code == 404) {
+            [self fetchRelease:NO manual:manual];
+            return;
+        }
         NSError *error = networkError;
         LCSVPluginRelease *release = nil;
         if (!error && code == 200) {
-            id json = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
+            id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&error] : nil;
             if (!error) release = [LCSVPluginRelease newerRelease:json current:@LCSV_PLUGIN_VERSION error:&error];
         } else if (!error && code != 404) {
-            error = LCSVError([NSString stringWithFormat:@"GitHub 返回 HTTP %ld。", (long)code]);
+            NSString *endpoint = useManifest ? @"GitHub 更新清单" : @"GitHub 发布接口";
+            error = LCSVError([NSString stringWithFormat:@"%@返回 HTTP %ld。", endpoint, (long)code]);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
