@@ -24,6 +24,7 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
 
 @interface LCSVTweakBrowser ()
 @property(nonatomic,strong) NSTimer *inventoryTimer;
+@property(nonatomic,copy) NSArray<LCSVInstalledTweak *> *rootTweaks, *additionalTweaks;
 @end
 
 @implementation LCSVTweakBrowser
@@ -59,6 +60,11 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
 - (void)tweaksChanged:(NSNotification *)notification { [self reloadTweaks]; }
 - (void)reloadTweaks {
     LCSVPluginUpdater *updater = LCSVPluginUpdater.shared;
+    NSMutableArray *root = [NSMutableArray new], *additional = [NSMutableArray new];
+    for (LCSVInstalledTweak *tweak in updater.tweaks)
+        [tweak.nativeRoot ? root : additional addObject:tweak];
+    self.rootTweaks = root;
+    self.additionalTweaks = additional;
     if (!updater.busy) [self.refreshControl endRefreshing];
     self.navigationItem.prompt = updater.status;
     UIBarButtonItem *check = [[UIBarButtonItem alloc] initWithTitle:@"检查更新" style:UIBarButtonItemStylePlain
@@ -71,8 +77,13 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
         updater.automaticallyChecks = !updater.automaticallyChecks;
     }];
     automatic.state = updater.automaticallyChecks ? UIMenuElementStateOn : UIMenuElementStateOff;
+    UIAction *scope = [UIAction actionWithTitle:@"检查共享目录和子文件夹" image:nil identifier:nil handler:^(UIAction *action) {
+        updater.includesAdditionalTweaks = !updater.includesAdditionalTweaks;
+    }];
+    scope.state = updater.includesAdditionalTweaks ? UIMenuElementStateOn : UIMenuElementStateOff;
+    if (updater.busy) scope.attributes = UIMenuElementAttributesDisabled;
     UIBarButtonItem *menu = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
-                                                            menu:[UIMenu menuWithChildren:@[automatic]]];
+                                                            menu:[UIMenu menuWithChildren:@[automatic, scope]]];
     self.navigationItem.rightBarButtonItems = @[menu, check, batch];
     [self.tableView reloadData];
 }
@@ -81,18 +92,23 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
     [updater checkManually:YES];
 }
 - (void)updateAll { LCSVConfirmTweakUpdates(self, LCSVPluginUpdater.shared.availableUpdates); }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return LCSVPluginUpdater.shared.includesAdditionalTweaks ? 3 : 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     LCSVPluginUpdater *updater = LCSVPluginUpdater.shared;
-    return section == 0 ? updater.subscriptions.count + 1 : updater.tweaks.count;
+    if (section == 0) return updater.subscriptions.count + 1;
+    return [self tweaksForSection:section].count;
+}
+- (NSArray<LCSVInstalledTweak *> *)tweaksForSection:(NSInteger)section {
+    return section == 1 ? self.rootTweaks : self.additionalTweaks;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"dylib 订阅" : @"已安装";
+    if (section == 0) return @"dylib 订阅";
+    return section == 1 ? @"本地全局 dylib" : @"共享目录和子文件夹";
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0 && !LCSVPluginUpdater.shared.subscriptions.count)
         return @"订阅 GitHub 仓库后，自动检查正式 Release，并按附件名匹配已安装的 dylib。";
-    return section == 1 && !LCSVPluginUpdater.shared.tweaks.count && !LCSVPluginUpdater.shared.busy ? @"暂无已安装的 dylib。" : nil;
+    return section > 0 && ![self tweaksForSection:section].count && !LCSVPluginUpdater.shared.busy ? @"暂无 dylib。" : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"tweak"] ?:
@@ -109,14 +125,14 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
-    LCSVInstalledTweak *tweak = updater.tweaks[path.row];
-    content.text = tweak.location;
+    LCSVInstalledTweak *tweak = [self tweaksForSection:path.section][path.row];
+    content.text = tweak.nativeRoot ? tweak.displayName : tweak.location;
     content.image = [UIImage systemImageNamed:tweak.availableRelease ? @"arrow.down.circle.fill" : @"shippingbox"];
-    content.secondaryText = [NSString stringWithFormat:@"%@ · %@\n%@", tweak.repository.length ? tweak.repository : @"未绑定 GitHub",
+    content.secondaryText = tweak.hostManaged ? tweak.status : [NSString stringWithFormat:@"%@ · %@\n%@", tweak.repository.length ? tweak.repository : @"未绑定 GitHub",
                              tweak.localVersion ?: @"版本未知", tweak.status ?: @""];
     content.secondaryTextProperties.numberOfLines = 0;
     cell.contentConfiguration = content;
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.accessoryType = tweak.hostManaged ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
@@ -128,7 +144,8 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
         return;
     }
     if (updater.busy) return;
-    LCSVInstalledTweak *tweak = updater.tweaks[path.row];
+    LCSVInstalledTweak *tweak = [self tweaksForSection:path.section][path.row];
+    if (tweak.hostManaged) return;
     if (tweak.availableRelease) { LCSVConfirmTweakUpdates(self, @[tweak]); return; }
     if (!tweak.pendingRestart && !tweak.builtIn && !tweak.repository.length) {
         [self configure:tweak versionOnly:NO];
@@ -159,8 +176,8 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
         actions.performsFirstActionWithFullSwipe = NO;
         return actions;
     }
-    LCSVInstalledTweak *tweak = updater.tweaks[path.row];
-    if (updater.busy || tweak.builtIn || tweak.pendingRestart) return nil;
+    LCSVInstalledTweak *tweak = [self tweaksForSection:path.section][path.row];
+    if (updater.busy || tweak.hostManaged || tweak.builtIn || tweak.pendingRestart) return nil;
     UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"发布源"
                                                                     handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
         done(YES);

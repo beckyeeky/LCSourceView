@@ -29,6 +29,10 @@ BOOL LCSVPluginFileWasRemoved(NSURL *url) {
     return errno == ENOENT || errno == ENOTDIR;
 }
 
+BOOL LCSVIsNativeTweakPath(NSString *relativePath, BOOL shared) {
+    return !shared && relativePath.length && ![relativePath containsString:@"/"];
+}
+
 // Read the identity and the signature range from the same thin device image.
 static BOOL ReadDeviceImage(NSData *data, NSString **name, NSString **version,
                             struct linkedit_data_command *signature) {

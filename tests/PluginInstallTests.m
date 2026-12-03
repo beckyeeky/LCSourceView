@@ -61,6 +61,11 @@ int main(int argc, const char **argv) {
               [LCSVRelativeTweakPath(canonicalRoot, canonicalFile) isEqual:@"LCSourceView.dylib"] &&
               !LCSVRelativeTweakPath([canonicalRoot stringByAppendingString:@"Other"], canonicalFile),
               @"目录与文件使用相同的规范路径，兼容重复斜杠并拒绝目录外路径");
+        Check(LCSVIsNativeTweakPath(@"LCGridLayout_v0.0.6.dylib", NO) &&
+              !LCSVIsNativeTweakPath(@"LCGridLayout_v22.dylib", YES) &&
+              !LCSVIsNativeTweakPath(@"X/LCGridLayout_v22.dylib", NO) &&
+              LCSVIsNativeTweakPath(@"TweakLoader.dylib", NO),
+              @"原生模块页范围只包含本地全局根目录中的 dylib");
         struct stat original;
         Check(lstat(installed.path.fileSystemRepresentation, &original) == 0, @"记录加载的文件");
         Check(!LCSVCommitPluginFile(stage, installed, &original) && [old isEqual:[NSData dataWithContentsOfURL:installed]], @"临时文件丢失时保留旧安装");

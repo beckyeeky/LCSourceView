@@ -7,6 +7,7 @@
 NSNotificationName const LCSVPluginUpdateChanged = @"LCSourceView.PluginUpdateChanged";
 static NSString *const DisableChecks = @"LCSourceView.DisablePluginUpdateChecks";
 static NSString *const SubscriptionKey = @"LCSourceView.DylibSubscriptions";
+static NSString *const AdditionalScopeKey = @"LCSourceView.IncludeAdditionalTweakDirectories";
 
 typedef void (^LCSVReleasePayload)(id json, NSString *gridTag, NSString *checksums, NSError *error);
 typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSError *error);
@@ -103,6 +104,19 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     [self changed];
     if (enabled) [self checkManually:NO];
 }
+- (BOOL)includesAdditionalTweaks { return [NSUserDefaults.standardUserDefaults boolForKey:AdditionalScopeKey]; }
+- (void)setIncludesAdditionalTweaks:(BOOL)enabled {
+    if (self.busy || enabled == self.includesAdditionalTweaks) return;
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:AdditionalScopeKey];
+    if (!enabled) {
+        NSIndexSet *root = [self.tweaks indexesOfObjectsPassingTest:^BOOL(LCSVInstalledTweak *tweak, NSUInteger index, BOOL *stop) {
+            return tweak.nativeRoot;
+        }];
+        self.tweaks = root ? [self.tweaks objectsAtIndexes:root] : nil;
+    }
+    if (self.automaticallyChecks) [self checkManually:YES];
+    else [self scanInstalled];
+}
 - (NSArray<LCSVInstalledTweak *> *)availableUpdates {
     return [self.tweaks filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(LCSVInstalledTweak *tweak, NSDictionary *bindings) {
         return tweak.availableRelease && !tweak.pendingRestart;
@@ -143,17 +157,22 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     [self scanCheckingReleases:NO manual:NO];
 }
 - (void)scanCheckingReleases:(BOOL)checkReleases manual:(BOOL)manual {
+    BOOL includeAdditional = self.includesAdditionalTweaks;
     self.busy = YES;
     self.status = @"正在扫描已安装 dylib…";
     [self changed];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSArray<LCSVInstalledTweak *> *installed = LCSVInstalledTweaks();
+        NSArray<LCSVInstalledTweak *> *installed = LCSVInstalledTweaks(includeAdditional);
         dispatch_async(dispatch_get_main_queue(), ^{
             self.tweaks = installed;
             NSMutableDictionary<NSString *, NSString *> *uniqueRepos = [NSMutableDictionary new];
             if (checkReleases)
                 for (NSString *repo in self.subscriptions) uniqueRepos[repo.lowercaseString] = repo;
             for (LCSVInstalledTweak *tweak in installed) {
+                if (tweak.hostManaged) {
+                    tweak.status = @"由 LiveContainer 管理";
+                    continue;
+                }
                 tweak.pendingRestart |= [self.pending containsObject:tweak.key];
                 if (tweak.pendingRestart) tweak.status = @"重启 LiveContainer 后生效";
                 else if (!checkReleases) tweak.status = tweak.repository.length ? @"尚未检查更新" : @"未关联仓库";
@@ -255,6 +274,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     NSMutableDictionary<NSString *, NSNumber *> *matched = [NSMutableDictionary new];
     BOOL failed = NO;
     if (results) for (LCSVInstalledTweak *tweak in self.tweaks) {
+        if (tweak.hostManaged) continue;
         LCSVPluginRelease *release = nil;
         NSError *problem = nil;
         NSComparisonResult order = NSOrderedSame;
@@ -303,7 +323,8 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         NSUInteger count = matched[repo.lowercaseString].unsignedIntegerValue;
         if (result.error) { status[repo] = result.error.localizedDescription; failed = YES; }
         else if (tag) status[repo] = count ?
-            [NSString stringWithFormat:@"最新 %@ · %lu 份已安装", tag, (unsigned long)count] :
+            [NSString stringWithFormat:@"最新 %@ · %@ %lu 份", tag,
+             self.includesAdditionalTweaks ? @"扫描范围内" : @"本地全局", (unsigned long)count] :
             [NSString stringWithFormat:@"最新 %@ · 未匹配本机 dylib", tag];
         else status[repo] = @"尚未检查";
     }

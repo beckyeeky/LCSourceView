@@ -66,7 +66,7 @@ void LCSVRecordLoadedPlugin(void) {
     if (path && lstat(path.fileSystemRepresentation, &loadedFile) == 0 && S_ISREG(loadedFile.st_mode)) loadedPlugin = path;
 }
 
-NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
+NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(BOOL includeAdditional) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSDictionary *sources = [NSUserDefaults.standardUserDefaults dictionaryForKey:SourcesKey];
     NSDictionary *receipts = [NSUserDefaults.standardUserDefaults dictionaryForKey:ReceiptsKey];
@@ -74,12 +74,16 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
     NSMutableArray *tweaks = [NSMutableArray new];
     NSMutableSet *seen = [NSMutableSet new];
     for (NSString *location in @[@"本地", @"共享"]) {
+        BOOL shared = [location isEqual:@"共享"];
+        if (shared && !includeAdditional) continue;
         NSURL *root = roots[location];
         NSString *rootPath = root ? LCSVCanonicalTweakPath(root) : nil;
         if (!rootPath) continue;
+        NSDirectoryEnumerationOptions options = NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants;
+        if (!includeAdditional) options |= NSDirectoryEnumerationSkipsSubdirectoryDescendants;
         NSDirectoryEnumerator<NSURL *> *paths = [files enumeratorAtURL:root
                                           includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
-                                                             options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
+                                                             options:options
                                                         errorHandler:nil];
         for (NSURL *url in paths) {
             NSNumber *symlink = nil;
@@ -89,7 +93,7 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
             }
             NSString *filename = url.lastPathComponent;
             if ([filename.pathExtension isEqual:@"disabled"]) filename = filename.stringByDeletingPathExtension;
-            if (![filename.pathExtension isEqual:@"dylib"] || [filename isEqual:@"TweakLoader.dylib"]) continue;
+            if (![filename.pathExtension isEqual:@"dylib"]) continue;
             NSString *canonicalPath = LCSVCanonicalTweakPath(url);
             NSString *relative = LCSVRelativeTweakPath(rootPath, canonicalPath);
             if (!relative || [seen containsObject:canonicalPath]) continue;
@@ -102,6 +106,13 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
             tweak.url = [NSURL fileURLWithPath:canonicalPath isDirectory:NO];
             tweak.location = [NSString stringWithFormat:@"%@/%@", location, relative];
             tweak.key = tweak.location;
+            tweak.nativeRoot = LCSVIsNativeTweakPath(relative, shared);
+            tweak.displayName = filename;
+            tweak.hostManaged = [filename isEqual:@"TweakLoader.dylib"];
+            if (tweak.hostManaged) {
+                if (tweak.nativeRoot) [tweaks addObject:tweak];
+                continue;
+            }
             BOOL isLoaded = [canonicalPath isEqual:loadedPlugin];
             if (isLoaded && ![FileIdentity(&file) isEqual:FileIdentity(&loadedFile)]) tweak.pendingRestart = YES;
             NSDictionary *configured = sources[tweak.key], *receipt = receipts[tweak.key];
@@ -111,6 +122,11 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
             if (!SameTweakFile(tweak)) continue;
             NSData *deviceImage = LCSVDevicePlugin(data, &installName, &imageVersion, NULL);
             if (deviceImage) tweak.installName = installName;
+            else if (isLoaded && !tweak.pendingRestart) {
+                // dyld already loaded this exact LCSourceView file. The new asset
+                // still has to match our install name, digest and signing checks.
+                tweak.installName = @"@rpath/LCSourceView.dylib";
+            }
             NSString *stem = nil, *fileVersion = LCSVPluginFilenameVersion(filename, &stem);
             NSString *imageStem = nil, *namedImageVersion = LCSVPluginFilenameVersion(installName, &imageStem);
             BOOL selfModule = isLoaded || [imageStem isEqual:@"LCSourceView"] || [stem isEqual:@"LCSourceView"];
@@ -143,7 +159,7 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
 BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *version) {
     NSComparisonResult unused;
     BOOL canChooseRepository = !tweak.builtIn;
-    if (!SameTweakFile(tweak) || (repository.length && !LCSVPluginRepositoryIsValid(repository)) ||
+    if (tweak.hostManaged || !SameTweakFile(tweak) || (repository.length && !LCSVPluginRepositoryIsValid(repository)) ||
         (version.length && !LCSVCompareVersions(version, version, &unused)) ||
         (!canChooseRepository && repository && ![repository isEqual:tweak.repository])) return NO;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
