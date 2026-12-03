@@ -53,6 +53,13 @@ int main(int argc, const char **argv) {
         NSURL *stage = [root URLByAppendingPathComponent:@"test.pending"];
         NSData *old = [@"old" dataUsingEncoding:NSUTF8StringEncoding];
         Check([old writeToURL:installed atomically:YES], @"创建已有安装");
+        NSString *canonicalRoot = LCSVCanonicalTweakPath(root);
+        NSString *alias = [root.path stringByAppendingString:@"//./LCSourceView.dylib"];
+        NSString *canonicalFile = LCSVCanonicalTweakPath([NSURL fileURLWithPath:alias]);
+        Check([[LCSVCanonicalTweakPath(installed) description] isEqual:canonicalFile] &&
+              [LCSVRelativeTweakPath(canonicalRoot, canonicalFile) isEqual:@"LCSourceView.dylib"] &&
+              !LCSVRelativeTweakPath([canonicalRoot stringByAppendingString:@"Other"], canonicalFile),
+              @"目录与文件使用相同的规范路径，兼容重复斜杠并拒绝目录外路径");
         struct stat original;
         Check(lstat(installed.path.fileSystemRepresentation, &original) == 0, @"记录加载的文件");
         Check(!LCSVCommitPluginFile(stage, installed, &original) && [old isEqual:[NSData dataWithContentsOfURL:installed]], @"临时文件丢失时保留旧安装");

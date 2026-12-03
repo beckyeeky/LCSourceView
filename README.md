@@ -11,7 +11,7 @@ LiveContainer 宿主侧的源浏览插件。适配基线为 nightly 3.8.14，部
 
 ## 插件 dylib 更新
 
-从「源 → 可更新 → 管理插件 dylib」查看本地及共享模块，源首页右上角的模块按钮也可进入。LCSourceView 自身和 LCGridLayout 会自动匹配官方 GitHub Release。其他已安装模块可以点开并填写 `owner/repo` 和发布附件的基本名称，例如 `MyTweak` 对应 `MyTweak.dylib` 或 `MyTweak_v1.2.3.dylib`。无法识别的本地版本可手动填写。
+从「源 → 可更新 → 管理插件 dylib」查看本地及共享模块，源首页右上角的模块按钮也可进入。LCSourceView、LCGridLayout 和识别到的 LCFloatingMenu 会匹配各自的官方 Release。其他模块点开后，只需输入 `owner/repo` 或粘贴 GitHub 链接，插件会按本地 dylib 名匹配附件。仓库绑定后，仍无法识别的本地版本可单独填写。
 
 自动检查默认开启。发现新版后可单独更新，或在「插件 dylib」中点「全部更新」。更新会核对 SHA-256 和 dylib 标识，用 LiveContainer 证书重签，经系统验证后覆盖原位置。看到成功提示后，完全退出并重启 LiveContainer。如果旧版自更新仍报 403，可从 GitHub Release 手动导入新版并重签一次。
 

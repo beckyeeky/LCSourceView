@@ -18,7 +18,7 @@
 
 static NSString *const SourcesKey = @"LCSourceView.TweakSources";
 static NSString *const ReceiptsKey = @"LCSourceView.TweakVersions";
-static NSURL *loadedPlugin;
+static NSString *loadedPlugin;
 static struct stat loadedFile;
 
 static NSDictionary<NSString *, NSURL *> *TweakRoots(void) {
@@ -27,8 +27,8 @@ static NSDictionary<NSString *, NSURL *> *TweakRoots(void) {
     Class shared = NSClassFromString(@"LCSharedUtils");
     NSURL *group = [shared respondsToSelector:@selector(appGroupPath)] ? [shared appGroupPath] : nil;
     NSMutableDictionary *roots = [NSMutableDictionary new];
-    if (documents) roots[@"本地"] = [[documents URLByAppendingPathComponent:@"Tweaks"] URLByResolvingSymlinksInPath];
-    if (group) roots[@"共享"] = [[group URLByAppendingPathComponent:@"LiveContainer/Tweaks"] URLByResolvingSymlinksInPath];
+    if (documents) roots[@"本地"] = [documents URLByAppendingPathComponent:@"Tweaks"];
+    if (group) roots[@"共享"] = [group URLByAppendingPathComponent:@"LiveContainer/Tweaks"];
     return roots;
 }
 
@@ -39,8 +39,7 @@ static NSArray *FileIdentity(const struct stat *file) {
 
 static BOOL SameTweakFile(LCSVInstalledTweak *tweak) {
     struct stat file;
-    NSURL *resolved = tweak.url.URLByResolvingSymlinksInPath;
-    return [resolved.path isEqual:tweak.url.path] &&
+    return [LCSVCanonicalTweakPath(tweak.url) isEqual:tweak.canonicalPath] &&
         lstat(tweak.url.fileSystemRepresentation, &file) == 0 && S_ISREG(file.st_mode) &&
         [FileIdentity(&file) isEqual:FileIdentity(&tweak->_file)];
 }
@@ -62,8 +61,9 @@ static BOOL SignedPluginIsLoadable(NSURL *url) {
 void LCSVRecordLoadedPlugin(void) {
     Dl_info image = {0};
     if (!dladdr((const void *)&LCSVRecordLoadedPlugin, &image) || !image.dli_fname) return;
-    NSURL *path = [[NSURL fileURLWithPath:@(image.dli_fname)] URLByResolvingSymlinksInPath];
-    if (lstat(path.fileSystemRepresentation, &loadedFile) == 0 && S_ISREG(loadedFile.st_mode)) loadedPlugin = path;
+    NSURL *url = [NSURL fileURLWithFileSystemRepresentation:image.dli_fname isDirectory:NO relativeToURL:nil];
+    NSString *path = LCSVCanonicalTweakPath(url);
+    if (path && lstat(path.fileSystemRepresentation, &loadedFile) == 0 && S_ISREG(loadedFile.st_mode)) loadedPlugin = path;
 }
 
 NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
@@ -75,7 +75,8 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
     NSMutableSet *seen = [NSMutableSet new];
     for (NSString *location in @[@"本地", @"共享"]) {
         NSURL *root = roots[location];
-        if (!root) continue;
+        NSString *rootPath = root ? LCSVCanonicalTweakPath(root) : nil;
+        if (!rootPath) continue;
         NSDirectoryEnumerator<NSURL *> *paths = [files enumeratorAtURL:root
                                           includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
                                                              options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
@@ -88,41 +89,49 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
             }
             NSString *filename = url.lastPathComponent;
             if ([filename.pathExtension isEqual:@"disabled"]) filename = filename.stringByDeletingPathExtension;
-            if (![filename.pathExtension isEqual:@"dylib"] || [filename isEqual:@"TweakLoader.dylib"] ||
-                [seen containsObject:url.path]) continue;
+            if (![filename.pathExtension isEqual:@"dylib"] || [filename isEqual:@"TweakLoader.dylib"]) continue;
+            NSString *canonicalPath = LCSVCanonicalTweakPath(url);
+            NSString *relative = LCSVRelativeTweakPath(rootPath, canonicalPath);
+            if (!relative || [seen containsObject:canonicalPath]) continue;
             struct stat file;
             if (lstat(url.fileSystemRepresentation, &file) != 0 || !S_ISREG(file.st_mode)) continue;
 
             LCSVInstalledTweak *tweak = [LCSVInstalledTweak new];
             tweak->_file = file;
-            tweak.url = url;
-            NSString *relative = [url.path substringFromIndex:root.path.length + 1];
+            tweak.canonicalPath = canonicalPath;
+            tweak.url = [NSURL fileURLWithPath:canonicalPath isDirectory:NO];
             tweak.location = [NSString stringWithFormat:@"%@/%@", location, relative];
             tweak.key = tweak.location;
-            BOOL isLoaded = [url.path isEqual:loadedPlugin.path];
+            BOOL isLoaded = [canonicalPath isEqual:loadedPlugin];
             if (isLoaded && ![FileIdentity(&file) isEqual:FileIdentity(&loadedFile)]) tweak.pendingRestart = YES;
             NSDictionary *configured = sources[tweak.key], *receipt = receipts[tweak.key];
             NSString *imageVersion = nil, *installName = nil;
             NSData *data = (file.st_size > 0 && file.st_size <= (off_t)LCSVMaxPluginSize) ?
                 [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL] : nil;
-            if (!LCSVDevicePlugin(data, &installName, &imageVersion, NULL) || !SameTweakFile(tweak)) {
-                tweak.status = @"无法读取 iOS arm64 dylib";
-            } else {
-                tweak.installName = installName;
-                NSString *stem = nil, *fileVersion = LCSVPluginFilenameVersion(filename, &stem);
-                NSString *imageStem = nil, *namedImageVersion = LCSVPluginFilenameVersion(installName, &imageStem);
-                BOOL selfModule = isLoaded || [installName isEqual:@"@rpath/LCSourceView.dylib"];
-                BOOL grid = [imageStem isEqual:@"LCGridLayout"];
-                tweak.builtIn = selfModule || grid;
-                tweak.assetStem = selfModule ? @"LCSourceView" : (grid ? @"LCGridLayout" : (configured[@"asset"] ?: stem));
-                tweak.repository = selfModule ? LCSVSelfRepository : (grid ? LCSVGridRepository : configured[@"repo"]);
-                NSArray *identity = FileIdentity(&file);
-                NSString *recorded = [receipt[@"file"] isEqual:identity] ? receipt[@"version"] : nil;
-                NSString *manualVersion = [configured[@"file"] isEqual:identity] ? configured[@"version"] : nil;
-                tweak.localVersion = recorded ?: manualVersion ?: (isLoaded && !tweak.pendingRestart ? @LCSV_PLUGIN_VERSION :
-                    (namedImageVersion ?: fileVersion ?: imageVersion));
-            }
-            [seen addObject:url.path];
+            if (!SameTweakFile(tweak)) continue;
+            NSData *deviceImage = LCSVDevicePlugin(data, &installName, &imageVersion, NULL);
+            if (deviceImage) tweak.installName = installName;
+            NSString *stem = nil, *fileVersion = LCSVPluginFilenameVersion(filename, &stem);
+            NSString *imageStem = nil, *namedImageVersion = LCSVPluginFilenameVersion(installName, &imageStem);
+            BOOL selfModule = isLoaded || [imageStem isEqual:@"LCSourceView"] || [stem isEqual:@"LCSourceView"];
+            BOOL grid = [imageStem isEqual:@"LCGridLayout"] || [stem isEqual:@"LCGridLayout"];
+            tweak.builtIn = selfModule || grid;
+            NSMutableOrderedSet<NSString *> *stems = [NSMutableOrderedSet new];
+            if (selfModule || grid) [stems addObject:selfModule ? @"LCSourceView" : @"LCGridLayout"];
+            else for (NSString *possible in @[configured[@"asset"] ?: @"", imageStem ?: @"", stem ?: @""])
+                if (LCSVPluginStemIsValid(possible)) [stems addObject:possible];
+            tweak.assetStems = stems.array;
+            BOOL floating = [installName isEqual:@"@rpath/LCFloatingMenu.dylib"];
+            tweak.repository = selfModule ? LCSVSelfRepository : (grid ? LCSVGridRepository :
+                (configured[@"repo"] ?: (floating ? LCSVFloatingRepository : nil)));
+            NSArray *identity = FileIdentity(&file);
+            NSString *recorded = [receipt[@"file"] isEqual:identity] ? receipt[@"version"] : nil;
+            NSString *manualVersion = [configured[@"file"] isEqual:identity] ? configured[@"version"] : nil;
+            tweak.localVersion = recorded ?: manualVersion ?: (isLoaded && !tweak.pendingRestart ? @LCSV_PLUGIN_VERSION :
+                (namedImageVersion ?: fileVersion ?: imageVersion));
+            if (!tweak.localVersion && floating && [tweak.repository caseInsensitiveCompare:LCSVFloatingRepository] == NSOrderedSame)
+                tweak.localVersion = LCSVFloatingMenuVersion(deviceImage);
+            [seen addObject:canonicalPath];
             [tweaks addObject:tweak];
         }
     }
@@ -131,19 +140,25 @@ NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
     }];
 }
 
-BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *assetStem, NSString *version) {
+BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *version) {
     NSComparisonResult unused;
     BOOL canChooseRepository = !tweak.builtIn;
-    if (!tweak.installName || !SameTweakFile(tweak) ||
-        (repository.length && (!LCSVPluginRepositoryIsValid(repository) || !LCSVPluginStemIsValid(assetStem))) ||
+    if (!SameTweakFile(tweak) || (repository.length && !LCSVPluginRepositoryIsValid(repository)) ||
         (version.length && !LCSVCompareVersions(version, version, &unused)) ||
         (!canChooseRepository && ![repository isEqual:tweak.repository])) return NO;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSMutableDictionary *sources = [[defaults dictionaryForKey:SourcesKey] mutableCopy] ?: [NSMutableDictionary new];
     if (repository.length) {
-        NSMutableDictionary *entry = [@{@"repo":repository, @"asset":assetStem, @"file":FileIdentity(&tweak->_file)} mutableCopy];
+        NSDictionary *existing = sources[tweak.key];
+        NSMutableDictionary *entry = [@{@"repo":repository, @"file":FileIdentity(&tweak->_file)} mutableCopy];
+        if ([existing[@"repo"] isEqual:repository]) {
+            if (existing[@"asset"]) entry[@"asset"] = existing[@"asset"];
+            if (!version && [existing[@"file"] isEqual:entry[@"file"]]) entry[@"version"] = existing[@"version"];
+        }
         if (version.length) entry[@"version"] = version;
         sources[tweak.key] = entry;
+    } else if ([tweak.installName isEqual:@"@rpath/LCFloatingMenu.dylib"]) {
+        sources[tweak.key] = @{@"repo":@""};
     } else [sources removeObjectForKey:tweak.key];
     [defaults setObject:sources forKey:SourcesKey];
     return YES;

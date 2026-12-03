@@ -3,6 +3,7 @@
 
 NSString *const LCSVSelfRepository = @"beckyeeky/LCSourceView";
 NSString *const LCSVGridRepository = @"Kan9e/LCGridLayout";
+NSString *const LCSVFloatingRepository = @"dompling/LC-SS-widget-export";
 NSUInteger const LCSVMaxPluginSize = 64 * 1024 * 1024;
 
 static BOOL IsSafeComponent(NSString *name) {
@@ -14,6 +15,21 @@ BOOL LCSVPluginRepositoryIsValid(NSString *repository) {
     NSArray<NSString *> *names = [repository componentsSeparatedByString:@"/"];
     return names.count == 2 && IsSafeComponent(names.firstObject) && IsSafeComponent(names.lastObject) &&
         ![repository containsString:@"+"];
+}
+NSString *LCSVPluginRepositoryFromInput(NSString *input) {
+    NSString *text = [input stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([text.lowercaseString hasPrefix:@"github.com/"]) text = [@"https://" stringByAppendingString:text];
+    if ([text containsString:@"://"]) {
+        NSURLComponents *url = [NSURLComponents componentsWithString:text];
+        if (![url.scheme.lowercaseString isEqual:@"https"] || ![url.host.lowercaseString isEqual:@"github.com"] ||
+            url.user || url.password || url.port || [url.percentEncodedPath containsString:@"%"]) return nil;
+        NSArray<NSString *> *parts = [url.path componentsSeparatedByString:@"/"];
+        if (parts.count < 3) return nil;
+        text = [NSString stringWithFormat:@"%@/%@", [parts objectAtIndex:1], [parts objectAtIndex:2]];
+    }
+    while ([text hasSuffix:@"/"]) text = [text substringToIndex:text.length - 1];
+    if ([text hasSuffix:@".git"]) text = [text substringToIndex:text.length - 4];
+    return LCSVPluginRepositoryIsValid(text) ? text : nil;
 }
 BOOL LCSVPluginStemIsValid(NSString *stem) { return IsSafeComponent(stem); }
 
@@ -87,11 +103,23 @@ static BOOL IsAssetURL(id value, NSString *repo, NSString *tag, NSString *name) 
 
 + (instancetype)newerRelease:(id)json current:(NSString *)current repository:(NSString *)repo
                    assetStem:(NSString *)stem error:(NSError **)error {
+    return [self resolveRelease:json current:current repository:repo assetStems:stem ? @[stem] : @[]
+                 allowUnmatched:NO error:error];
+}
+
++ (instancetype)newerRelease:(id)json current:(NSString *)current repository:(NSString *)repo
+                  assetStems:(NSArray<NSString *> *)stems error:(NSError **)error {
+    BOOL pinned = [repo isEqual:LCSVSelfRepository] || [repo isEqual:LCSVGridRepository];
+    return [self resolveRelease:json current:current repository:repo assetStems:stems allowUnmatched:!pinned error:error];
+}
+
++ (instancetype)resolveRelease:(id)json current:(NSString *)current repository:(NSString *)repo
+                     assetStems:(NSArray<NSString *> *)stems allowUnmatched:(BOOL)allowUnmatched error:(NSError **)error {
     NSDictionary *release = [json isKindOfClass:NSDictionary.class] ? json : nil;
     NSString *tag = [release objectForKey:@"tag_name"];
-    NSComparisonResult order;
-    if (!IsReleaseTag(tag) || !LCSVPluginRepositoryIsValid(repo) || !LCSVPluginStemIsValid(stem) ||
-        !LCSVPluginCompareVersions(repo, tag, current, &order) ||
+    NSComparisonResult order = NSOrderedDescending;
+    if (!IsReleaseTag(tag) || !LCSVPluginRepositoryIsValid(repo) ||
+        (current.length && !LCSVPluginCompareVersions(repo, tag, current, &order)) ||
         ![[release objectForKey:@"draft"] isEqual:@(NO)] || ![[release objectForKey:@"prerelease"] isEqual:@(NO)]) {
         if (error) *error = LCSVError(@"无法识别正式发布版本。");
         return nil;
@@ -99,15 +127,22 @@ static BOOL IsAssetURL(id value, NSString *repo, NSString *tag, NSString *name) 
     if (order != NSOrderedDescending) return nil;
 
     NSArray *assets = [release objectForKey:@"assets"];
-    LCSVPluginRelease *stable = nil, *versioned = nil;
+    LCSVPluginRelease *best = nil;
+    NSUInteger bestRank = NSUIntegerMax, bestCount = 0;
     for (id asset in [assets isKindOfClass:NSArray.class] ? assets : @[]) {
         if (![asset isKindOfClass:NSDictionary.class]) continue;
         NSString *name = [asset objectForKey:@"name"];
         if (![name isKindOfClass:NSString.class] || !IsSafeComponent(name) || ![name.pathExtension isEqual:@"dylib"]) continue;
         NSString *assetStem = nil;
         NSString *assetVersion = LCSVPluginFilenameVersion(name, &assetStem);
-        if (![name.stringByDeletingPathExtension isEqual:stem] &&
-            !([assetStem isEqual:stem] && LCSVCompareVersions(tag, assetVersion, &order) && order == NSOrderedSame)) continue;
+        NSUInteger rank = stems.count * 2;
+        for (NSUInteger index = 0; index < stems.count; index++) {
+            NSString *stem = [stems objectAtIndex:index];
+            if (LCSVCompareVersions(tag, assetVersion, &order) && order == NSOrderedSame &&
+                [assetStem caseInsensitiveCompare:stem] == NSOrderedSame) { rank = index * 2; break; }
+            if ([name.stringByDeletingPathExtension caseInsensitiveCompare:stem] == NSOrderedSame) { rank = index * 2 + 1; break; }
+        }
+        if ((!allowUnmatched && rank == stems.count * 2) || rank > bestRank) continue;
         NSString *digest = [asset objectForKey:@"digest"];
         NSNumber *size = [asset objectForKey:@"size"];
         if (!IsAssetURL([asset objectForKey:@"browser_download_url"], repo, tag, name) ||
@@ -117,20 +152,17 @@ static BOOL IsAssetURL(id value, NSString *repo, NSString *tag, NSString *name) 
         if (!hex) continue;
         LCSVPluginRelease *candidate = [self releaseWithTag:tag repository:repo asset:name digest:hex
                                                       size:size.unsignedIntegerValue notes:[release objectForKey:@"body"]];
-        if ([name.stringByDeletingPathExtension isEqual:stem]) stable = candidate;
-        else if (versioned) {
-            if (error) *error = LCSVError(@"发现多个同版本 dylib，请填写完整附件名。");
-            return nil;
-        } else versioned = candidate;
+        if (rank < bestRank) { best = candidate; bestRank = rank; bestCount = 1; }
+        else bestCount++;
     }
-    LCSVPluginRelease *candidate = versioned ?: stable;
-    if (!candidate && error) *error = LCSVError(@"新版缺少匹配且可校验的 dylib 附件。");
-    return candidate;
+    if (bestCount == 1) return best;
+    if (error) *error = LCSVError(bestCount ? @"Release 有多个匹配的 dylib，无法自动选择。" : @"Release 缺少匹配且可校验的 dylib。");
+    return nil;
 }
 
 + (instancetype)gridRelease:(NSString *)tag current:(NSString *)current checksums:(NSString *)checksums error:(NSError **)error {
-    NSComparisonResult order;
-    if (!IsReleaseTag(tag) || !LCSVPluginCompareVersions(LCSVGridRepository, tag, current, &order)) {
+    NSComparisonResult order = NSOrderedDescending;
+    if (!IsReleaseTag(tag) || (current.length && !LCSVPluginCompareVersions(LCSVGridRepository, tag, current, &order))) {
         if (error) *error = LCSVError(@"无法识别 LCGridLayout 正式版本。");
         return nil;
     }

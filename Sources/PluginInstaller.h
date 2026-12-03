@@ -6,14 +6,15 @@
     struct stat _file;
 }
 @property(nonatomic,strong) NSURL *url;
-@property(nonatomic,copy) NSString *key, *location, *installName, *localVersion, *repository, *assetStem, *status;
+@property(nonatomic,copy) NSString *key, *location, *canonicalPath, *installName, *localVersion, *repository, *status;
+@property(nonatomic,copy) NSArray<NSString *> *assetStems;
 @property(nonatomic,strong) LCSVPluginRelease *availableRelease;
 @property(nonatomic) BOOL builtIn, pendingRestart;
 @end
 
 void LCSVRecordLoadedPlugin(void);
 NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void);
-BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *assetStem, NSString *version);
+BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *version);
 
 // Called while the download task's temporary URL is valid.
 void LCSVInstallPlugin(NSURL *download, LCSVInstalledTweak *tweak, LCSVPluginRelease *release, void (^completion)(NSError *));

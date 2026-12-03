@@ -164,6 +164,21 @@ static void CheckPluginReleases(void) {
     error = nil;
     release = [LCSVPluginRelease newerRelease:generic current:@"2.4" repository:@"owner/releases" assetStem:@"Demo" error:&error];
     Check(!error && [release.assetName isEqual:@"Demo-v2.5.dylib"], @"可比较用户绑定的仓库及带版本附件");
+    for (NSString *input in @[@" owner/releases ", @"github.com/owner/releases.git", @"https://github.com/owner/releases/releases/tag/2.5?x=1"])
+        Check([LCSVPluginRepositoryFromInput(input) isEqual:@"owner/releases"], @"自动规范化仓库地址和 Release 链接");
+    for (NSString *input in @[@"https://github.com.example.com/owner/releases", @"https://github.com/owner/%2e%2e", @"https://user@github.com/owner/releases"])
+        Check(!LCSVPluginRepositoryFromInput(input), @"拒绝非 GitHub 仓库地址");
+    release = [LCSVPluginRelease newerRelease:generic current:nil repository:@"owner/releases" assetStems:@[@"Unknown"] error:&error];
+    Check(!error && [release.assetName isEqual:@"Demo-v2.5.dylib"], @"本地版本未知时仍可关联仓库的唯一 dylib 附件");
+    NSDictionary *second = @{@"name":@"Other.dylib", @"browser_download_url":@"https://github.com/owner/releases/releases/download/2.5/Other.dylib",
+                              @"size":@456, @"digest":[@"sha256:" stringByAppendingString:hex]};
+    NSMutableDictionary *multiple = [generic mutableCopy];
+    [multiple setObject:[[generic objectForKey:@"assets"] arrayByAddingObject:second] forKey:@"assets"];
+    Check(![LCSVPluginRelease newerRelease:multiple current:nil repository:@"owner/releases" assetStems:@[@"Unknown"] error:&error] && error,
+          @"多个不匹配的 dylib 不任意选择");
+    error = nil;
+    release = [LCSVPluginRelease newerRelease:multiple current:@"2.4" repository:@"owner/releases" assetStems:@[@"Demo", @"LocalRename"] error:&error];
+    Check(!error && [release.assetName isEqual:@"Demo-v2.5.dylib"], @"有多个附件时匹配本地二进制名称");
 }
 
 int main(void) {

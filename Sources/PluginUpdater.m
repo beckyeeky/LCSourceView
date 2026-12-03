@@ -58,9 +58,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
             for (LCSVInstalledTweak *tweak in installed) {
                 tweak.pendingRestart |= [self.pending containsObject:tweak.key];
                 if (tweak.pendingRestart) tweak.status = @"重启 LiveContainer 后生效";
-                else if (tweak.status.length) continue;
-                else if (!tweak.repository.length) tweak.status = @"未配置 GitHub 发布源";
-                else if (!tweak.localVersion.length) tweak.status = @"需要提供本地版本";
+                else if (!tweak.repository.length) tweak.status = @"点按绑定 GitHub 仓库";
                 else if (!checkReleases) tweak.status = @"尚未检查更新";
                 else {
                     tweak.status = @"等待检查";
@@ -142,15 +140,22 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
                completion:^(id json, NSString *gridTag, NSString *checksums, NSError *error) {
         NSUInteger failed = failures;
         for (LCSVInstalledTweak *tweak in self.tweaks) {
-            if (tweak.pendingRestart || !tweak.localVersion.length || ![tweak.repository isEqual:repo]) continue;
+            if (tweak.pendingRestart || ![tweak.repository isEqual:repo]) continue;
             NSError *problem = error;
+            LCSVPluginRelease *release = nil;
             if (!problem) {
-                tweak.availableRelease = gridTag ? [LCSVPluginRelease gridRelease:gridTag current:tweak.localVersion checksums:checksums error:&problem] :
-                    [LCSVPluginRelease newerRelease:json current:tweak.localVersion repository:repo assetStem:tweak.assetStem error:&problem];
+                NSString *current = tweak.installName ? tweak.localVersion : nil;
+                release = gridTag ? [LCSVPluginRelease gridRelease:gridTag current:current checksums:checksums error:&problem] :
+                    [LCSVPluginRelease newerRelease:json current:current repository:repo assetStems:tweak.assetStems error:&problem];
             }
             if (problem) failed++;
-            tweak.status = problem.localizedDescription ?: (tweak.availableRelease ?
-                [NSString stringWithFormat:@"可更新至 %@", tweak.availableRelease.tag] : @"已是最新版");
+            if (problem) tweak.status = problem.localizedDescription;
+            else if (!tweak.installName) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 本地 dylib 无法校验", release.tag];
+            else if (!tweak.localVersion.length) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 点按填写本地版本", release.tag];
+            else {
+                tweak.availableRelease = release;
+                tweak.status = release ? [NSString stringWithFormat:@"可更新至 %@", release.tag] : @"已是最新版";
+            }
         }
         [self checkRepositories:repos index:index + 1 failures:failed manual:manual];
     }];

@@ -79,7 +79,7 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
     UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
     content.text = tweak.location;
     content.image = [UIImage systemImageNamed:tweak.availableRelease ? @"arrow.down.circle.fill" : @"shippingbox"];
-    content.secondaryText = [NSString stringWithFormat:@"%@ · %@\n%@", tweak.repository ?: @"未绑定 GitHub",
+    content.secondaryText = [NSString stringWithFormat:@"%@ · %@\n%@", tweak.repository.length ? tweak.repository : @"未绑定 GitHub",
                              tweak.localVersion ?: @"版本未知", tweak.status ?: @""];
     content.secondaryTextProperties.numberOfLines = 0;
     cell.contentConfiguration = content;
@@ -92,10 +92,15 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
     if (updater.busy) return;
     LCSVInstalledTweak *tweak = updater.tweaks[path.row];
     if (tweak.availableRelease) { LCSVConfirmTweakUpdates(self, @[tweak]); return; }
-    if (tweak.installName && !tweak.pendingRestart && (!tweak.builtIn || !tweak.localVersion.length)) {
-        [self configure:tweak];
+    if (!tweak.pendingRestart && !tweak.builtIn && !tweak.repository.length) {
+        [self configure:tweak versionOnly:NO];
         return;
     }
+    if (!tweak.pendingRestart && tweak.repository.length && tweak.installName && !tweak.localVersion.length) {
+        [self configure:tweak versionOnly:YES];
+        return;
+    }
+    if (!tweak.pendingRestart && !tweak.builtIn) { [self configure:tweak versionOnly:NO]; return; }
     UIAlertController *detail = [UIAlertController alertControllerWithTitle:tweak.url.lastPathComponent
           message:[NSString stringWithFormat:@"%@\n%@ · %@\n%@", tweak.location, tweak.repository ?: @"未绑定 GitHub",
                    tweak.localVersion ?: @"版本未知", tweak.status ?: @""] preferredStyle:UIAlertControllerStyleAlert];
@@ -105,48 +110,44 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)path {
     LCSVPluginUpdater *updater = LCSVPluginUpdater.shared;
     LCSVInstalledTweak *tweak = updater.tweaks[path.row];
-    if (updater.busy || tweak.builtIn || tweak.pendingRestart || !tweak.installName) return nil;
+    if (updater.busy || tweak.builtIn || tweak.pendingRestart) return nil;
     UIContextualAction *edit = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"发布源"
                                                                     handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
         done(YES);
-        if (!updater.busy) [self configure:tweak];
+        if (!updater.busy) [self configure:tweak versionOnly:NO];
     }];
-    UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:@[edit]];
+    UIContextualAction *version = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal title:@"本地版本"
+                                                                       handler:^(UIContextualAction *action, UIView *view, void (^done)(BOOL)) {
+        done(YES);
+        if (!updater.busy) [self configure:tweak versionOnly:YES];
+    }];
+    UISwipeActionsConfiguration *actions = [UISwipeActionsConfiguration configurationWithActions:
+        tweak.repository.length && tweak.installName ? @[edit, version] : @[edit]];
     actions.performsFirstActionWithFullSwipe = NO;
     return actions;
 }
-- (void)configure:(LCSVInstalledTweak *)tweak {
-    UIAlertController *form = [UIAlertController alertControllerWithTitle:tweak.builtIn ? @"填写本地版本" : @"GitHub 发布源"
-        message:tweak.builtIn ? tweak.repository : @"填写 owner/repo 与 Release 中 dylib 的基本名称。清空仓库可移除绑定。"
+- (void)configure:(LCSVInstalledTweak *)tweak versionOnly:(BOOL)versionOnly {
+    UIAlertController *form = [UIAlertController alertControllerWithTitle:versionOnly ? @"填写本地版本" : @"绑定 GitHub 仓库"
+        message:versionOnly ? tweak.repository : @"输入 owner/repo 或粘贴 GitHub 仓库链接。插件会自动匹配 Release 附件。"
         preferredStyle:UIAlertControllerStyleAlert];
-    if (!tweak.builtIn) {
-        [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"owner/repo";
-            field.text = tweak.repository;
-            field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            field.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-        [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-            field.placeholder = @"附件名（如 MyTweak）";
-            field.text = tweak.assetStem;
-            field.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-    }
     [form addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"本地版本（如 1.2.3）";
-        field.text = tweak.localVersion;
+        field.placeholder = versionOnly ? @"例如 1.2.3" : @"owner/repo";
+        field.text = versionOnly ? tweak.localVersion : tweak.repository;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
+        if (!versionOnly) field.keyboardType = UIKeyboardTypeURL;
     }];
     [form addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIAlertController *weakForm = form;
     [form addAction:[UIAlertAction actionWithTitle:@"保存并检查" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-        NSString *repo = tweak.builtIn ? tweak.repository : [form.textFields[0].text stringByTrimmingCharactersInSet:spaces];
-        NSString *asset = tweak.builtIn ? tweak.assetStem : [form.textFields[1].text stringByTrimmingCharactersInSet:spaces];
-        if ([asset.pathExtension isEqual:@"dylib"]) asset = asset.stringByDeletingPathExtension;
-        NSString *version = [form.textFields.lastObject.text stringByTrimmingCharactersInSet:spaces];
-        if (LCSVPluginUpdater.shared.busy || !LCSVConfigureTweak(tweak, repo, asset, version)) {
+        NSString *input = [weakForm.textFields.firstObject.text stringByTrimmingCharactersInSet:spaces] ?: @"";
+        NSString *repo = versionOnly ? tweak.repository : (input.length ? LCSVPluginRepositoryFromInput(input) : @"");
+        NSString *version = versionOnly ? input : nil;
+        if (!repo || LCSVPluginUpdater.shared.busy || !LCSVConfigureTweak(tweak, repo, version)) {
             UIAlertController *error = [UIAlertController alertControllerWithTitle:@"无法保存"
-                message:@"请核对仓库、附件名和数字版本，或刷新后重试。" preferredStyle:UIAlertControllerStyleAlert];
+                message:versionOnly ? @"请输入数字版本，例如 1.2.3。" : @"请检查 GitHub 仓库链接，或刷新模块列表后重试。"
+                preferredStyle:UIAlertControllerStyleAlert];
             [error addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
             [self presentViewController:error animated:YES completion:nil];
             return;

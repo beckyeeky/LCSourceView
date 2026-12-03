@@ -1,11 +1,13 @@
 #import <Foundation/Foundation.h>
 
-#define LCSV_PLUGIN_VERSION "1.2.0"
+#define LCSV_PLUGIN_VERSION "1.2.1"
 extern NSString *const LCSVSelfRepository;
 extern NSString *const LCSVGridRepository;
+extern NSString *const LCSVFloatingRepository;
 extern NSUInteger const LCSVMaxPluginSize;
 
 BOOL LCSVPluginRepositoryIsValid(NSString *repository);
+NSString *LCSVPluginRepositoryFromInput(NSString *input);
 BOOL LCSVPluginStemIsValid(NSString *stem);
 NSString *LCSVPluginFilenameVersion(NSString *filename, NSString **stem);
 BOOL LCSVPluginCompareVersions(NSString *repo, NSString *release, NSString *local, NSComparisonResult *order);
@@ -22,5 +24,7 @@ BOOL LCSVPluginCompareVersions(NSString *repo, NSString *release, NSString *loca
 + (instancetype)newerRelease:(id)json current:(NSString *)current error:(NSError **)error;
 + (instancetype)newerRelease:(id)json current:(NSString *)current repository:(NSString *)repo
                    assetStem:(NSString *)stem error:(NSError **)error;
++ (instancetype)newerRelease:(id)json current:(NSString *)current repository:(NSString *)repo
+                  assetStems:(NSArray<NSString *> *)stems error:(NSError **)error;
 + (instancetype)gridRelease:(NSString *)tag current:(NSString *)current checksums:(NSString *)checksums error:(NSError **)error;
 @end

@@ -3,9 +3,22 @@
 #import <arpa/inet.h>
 #import <mach-o/fat.h>
 #import <libkern/OSByteOrder.h>
+#import <limits.h>
 #import <fcntl.h>
 #import <sys/file.h>
 #import <unistd.h>
+
+NSString *LCSVCanonicalTweakPath(NSURL *url) {
+    const char *path = url.fileSystemRepresentation;
+    char canonical[PATH_MAX];
+    if (!path || !realpath(path, canonical)) return nil;
+    return [NSFileManager.defaultManager stringWithFileSystemRepresentation:canonical length:strlen(canonical)];
+}
+
+NSString *LCSVRelativeTweakPath(NSString *root, NSString *path) {
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    return [path hasPrefix:prefix] && path.length > prefix.length ? [path substringFromIndex:prefix.length] : nil;
+}
 
 // Read the identity and the signature range from the same thin device image.
 static BOOL ReadDeviceImage(NSData *data, NSString **name, NSString **version,
@@ -96,6 +109,53 @@ BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature) 
     NSString *name = nil;
     return ReadDeviceImage(data, &name, NULL, signature) && signature->datasize &&
         [name isEqual:@"@rpath/LCSourceView.dylib"];
+}
+
+NSString *LCSVFloatingMenuVersion(NSData *deviceImage) {
+    // Upstream publishes FM_MENU_VERSION as a literal and leaves LC_ID_DYLIB's version at zero.
+    const char marker[] = "LCFloatingMenu.updateIndicator.latestVersion";
+    const uint8_t *bytes = deviceImage.bytes;
+    if (deviceImage.length < sizeof(struct mach_header_64)) return nil;
+    const struct mach_header_64 *header = deviceImage.bytes;
+    NSUInteger offset = sizeof(*header), end = offset + header->sizeofcmds;
+    if (header->magic != MH_MAGIC_64 || end > deviceImage.length) return nil;
+    for (uint32_t index = 0; index < header->ncmds; index++) {
+        if (end - offset < sizeof(struct load_command)) return nil;
+        const struct load_command *command = (const void *)(bytes + offset);
+        if (command->cmdsize < sizeof(*command) || command->cmdsize > end - offset) return nil;
+        offset += command->cmdsize;
+        if (command->cmd != LC_SEGMENT_64 || command->cmdsize < sizeof(struct segment_command_64)) continue;
+        const struct segment_command_64 *segment = (const void *)command;
+        if (strncmp(segment->segname, "__TEXT", sizeof(segment->segname)) ||
+            segment->nsects > (command->cmdsize - sizeof(*segment)) / sizeof(struct section_64)) continue;
+        const struct section_64 *sections = (const void *)(segment + 1);
+        for (uint32_t s = 0; s < segment->nsects; s++) {
+            const struct section_64 *section = &sections[s];
+            if (strncmp(section->sectname, "__cstring", sizeof(section->sectname)) ||
+                section->offset > deviceImage.length || section->size > deviceImage.length - section->offset) continue;
+            const char *start = (const char *)bytes + section->offset, *limit = start + section->size;
+            NSString *version = nil;
+            BOOL identified = NO;
+            for (const char *value = start; value < limit;) {
+                const char *next = memchr(value, 0, (size_t)(limit - value));
+                if (!next) return nil;
+                NSUInteger length = (NSUInteger)(next - value);
+                if (length == sizeof(marker) - 1 && !memcmp(value, marker, length)) identified = YES;
+                if (length >= 5 && length <= 16 && value[0] >= '0' && value[0] <= '9') {
+                    NSString *literal = [[NSString alloc] initWithBytes:value length:length encoding:NSASCIIStringEncoding];
+                    if (literal && [literal rangeOfString:@"^[0-9]+\\.[0-9]+\\.[0-9]+$"
+                                                   options:NSRegularExpressionSearch].location != NSNotFound &&
+                        [literal rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound) {
+                        if (version && ![version isEqual:literal]) return nil;
+                        version = literal;
+                    }
+                }
+                value = next + 1;
+            }
+            return identified ? version : nil;
+        }
+    }
+    return nil;
 }
 
 static BOOL MatchesDigest(NSData *data, LCSVPluginRelease *release) {
