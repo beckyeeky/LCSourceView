@@ -7,6 +7,8 @@ trap 'rm -rf "$stage"' EXIT
 binary="$stage/LCSourceView.dylib"
 frameworks=(-framework Foundation -framework UIKit -framework ImageIO -framework CoreFoundation -framework CoreGraphics)
 install_name=@rpath/LCSourceView.dylib
+plugin_version=$(awk -F'"' '/^#define LCSV_PLUGIN_VERSION / {print $2}' Sources/PluginRelease.h)
+[[ "$plugin_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
 if [[ $(uname -s) == Darwin ]]; then
   sdk=$(xcrun --sdk iphoneos --show-sdk-path)
   cc=$(xcrun --sdk iphoneos -f clang)
@@ -33,13 +35,15 @@ for source in Sources/*.m; do
 done
 if [[ $(uname -s) == Darwin ]]; then
   "$cc" -target arm64-apple-ios15.0 -isysroot "$sdk" -dynamiclib -Wl,-install_name,"$install_name" \
+    -Wl,-current_version,"$plugin_version" \
     "${objects[@]}" "${frameworks[@]}" -o "$binary"
   codesign --force -s - "$binary"
   codesign --verify --strict "$binary"
 else
   sdk_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["Version"])' "$sdk/SDKSettings.json")
   "${LD64_LLD:-ld64.lld}" -arch arm64 -dylib -syslibroot "$sdk" -platform_version ios 15.0 "$sdk_version" \
-    -adhoc_codesign -install_name "$install_name" "${objects[@]}" "${frameworks[@]}" -lSystem -lobjc -o "$binary"
+    -adhoc_codesign -install_name "$install_name" -current_version "$plugin_version" \
+    "${objects[@]}" "${frameworks[@]}" -lSystem -lobjc -o "$binary"
 fi
 mv "$binary" dist/LCSourceView.dylib
 file dist/LCSourceView.dylib

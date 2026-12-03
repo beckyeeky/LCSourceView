@@ -13,10 +13,42 @@
 + (NSURL *)appGroupPath;
 @end
 
+@implementation LCSVInstalledTweak
+@end
+
+static NSString *const SourcesKey = @"LCSourceView.TweakSources";
+static NSString *const ReceiptsKey = @"LCSourceView.TweakVersions";
+static NSURL *loadedPlugin;
+static struct stat loadedFile;
+
+static NSDictionary<NSString *, NSURL *> *TweakRoots(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *documents = [files URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    Class shared = NSClassFromString(@"LCSharedUtils");
+    NSURL *group = [shared respondsToSelector:@selector(appGroupPath)] ? [shared appGroupPath] : nil;
+    NSMutableDictionary *roots = [NSMutableDictionary new];
+    if (documents) roots[@"本地"] = [[documents URLByAppendingPathComponent:@"Tweaks"] URLByResolvingSymlinksInPath];
+    if (group) roots[@"共享"] = [[group URLByAppendingPathComponent:@"LiveContainer/Tweaks"] URLByResolvingSymlinksInPath];
+    return roots;
+}
+
+static NSArray *FileIdentity(const struct stat *file) {
+    return @[@(file->st_dev), @(file->st_ino), @(file->st_size),
+             @(file->st_mtimespec.tv_sec), @(file->st_mtimespec.tv_nsec)];
+}
+
+static BOOL SameTweakFile(LCSVInstalledTweak *tweak) {
+    struct stat file;
+    NSURL *resolved = tweak.url.URLByResolvingSymlinksInPath;
+    return [resolved.path isEqual:tweak.url.path] &&
+        lstat(tweak.url.fileSystemRepresentation, &file) == 0 && S_ISREG(file.st_mode) &&
+        [FileIdentity(&file) isEqual:FileIdentity(&tweak->_file)];
+}
+
 static BOOL SignedPluginIsLoadable(NSURL *url) {
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    NSData *data = [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL];
     struct linkedit_data_command signature = {0};
-    if (!LCSVPluginSignature(data, &signature)) return NO;
+    if (!LCSVDevicePlugin(data, NULL, NULL, &signature) || !signature.datasize) return NO;
     int fd = open(url.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return NO;
     fsignatures_t blob = {.fs_blob_start = (void *)(uintptr_t)signature.dataoff, .fs_blob_size = signature.datasize};
@@ -27,50 +59,113 @@ static BOOL SignedPluginIsLoadable(NSURL *url) {
     return valid;
 }
 
-// Capture the actual host module at startup. Another host instance or the native
-// module manager may replace, disable, or move it while this instance is open.
-static NSURL *loadedPlugin;
-static struct stat loadedFile;
-
 void LCSVRecordLoadedPlugin(void) {
     Dl_info image = {0};
     if (!dladdr((const void *)&LCSVRecordLoadedPlugin, &image) || !image.dli_fname) return;
-    NSString *path = @(image.dli_fname);
-    if (![path.lastPathComponent isEqualToString:@"LCSourceView.dylib"] ||
-        lstat(path.fileSystemRepresentation, &loadedFile) != 0 || !S_ISREG(loadedFile.st_mode)) return;
-    NSFileManager *files = NSFileManager.defaultManager;
-    NSURL *documents = [files URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSString *parent = path.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath;
-    NSURL *privateRoot = [documents URLByAppendingPathComponent:@"Tweaks"];
-    if (![parent isEqualToString:privateRoot.path.stringByResolvingSymlinksInPath]) {
-        Class shared = NSClassFromString(@"LCSharedUtils");
-        NSURL *group = [shared respondsToSelector:@selector(appGroupPath)] ? [shared appGroupPath] : nil;
-        NSURL *sharedRoot = [group URLByAppendingPathComponent:@"LiveContainer/Tweaks"];
-        if (![parent isEqualToString:sharedRoot.path.stringByResolvingSymlinksInPath]) return;
-    }
-    loadedPlugin = [NSURL fileURLWithPath:path];
+    NSURL *path = [[NSURL fileURLWithPath:@(image.dli_fname)] URLByResolvingSymlinksInPath];
+    if (lstat(path.fileSystemRepresentation, &loadedFile) == 0 && S_ISREG(loadedFile.st_mode)) loadedPlugin = path;
 }
 
-void LCSVInstallPlugin(NSURL *download, LCSVPluginRelease *release, void (^completion)(NSError *)) {
+NSArray<LCSVInstalledTweak *> *LCSVInstalledTweaks(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSDictionary *sources = [NSUserDefaults.standardUserDefaults dictionaryForKey:SourcesKey];
+    NSDictionary *receipts = [NSUserDefaults.standardUserDefaults dictionaryForKey:ReceiptsKey];
+    NSDictionary *roots = TweakRoots();
+    NSMutableArray *tweaks = [NSMutableArray new];
+    NSMutableSet *seen = [NSMutableSet new];
+    for (NSString *location in @[@"本地", @"共享"]) {
+        NSURL *root = roots[location];
+        if (!root) continue;
+        NSDirectoryEnumerator<NSURL *> *paths = [files enumeratorAtURL:root
+                                          includingPropertiesForKeys:@[NSURLIsDirectoryKey, NSURLIsSymbolicLinkKey]
+                                                             options:NSDirectoryEnumerationSkipsHiddenFiles | NSDirectoryEnumerationSkipsPackageDescendants
+                                                        errorHandler:nil];
+        for (NSURL *url in paths) {
+            NSNumber *symlink = nil;
+            if (![url getResourceValue:&symlink forKey:NSURLIsSymbolicLinkKey error:NULL] || symlink.boolValue) {
+                [paths skipDescendants];
+                continue;
+            }
+            NSString *filename = url.lastPathComponent;
+            if ([filename.pathExtension isEqual:@"disabled"]) filename = filename.stringByDeletingPathExtension;
+            if (![filename.pathExtension isEqual:@"dylib"] || [filename isEqual:@"TweakLoader.dylib"] ||
+                [seen containsObject:url.path]) continue;
+            struct stat file;
+            if (lstat(url.fileSystemRepresentation, &file) != 0 || !S_ISREG(file.st_mode)) continue;
+
+            LCSVInstalledTweak *tweak = [LCSVInstalledTweak new];
+            tweak->_file = file;
+            tweak.url = url;
+            NSString *relative = [url.path substringFromIndex:root.path.length + 1];
+            tweak.location = [NSString stringWithFormat:@"%@/%@", location, relative];
+            tweak.key = tweak.location;
+            BOOL isLoaded = [url.path isEqual:loadedPlugin.path];
+            if (isLoaded && ![FileIdentity(&file) isEqual:FileIdentity(&loadedFile)]) tweak.pendingRestart = YES;
+            NSDictionary *configured = sources[tweak.key], *receipt = receipts[tweak.key];
+            NSString *imageVersion = nil, *installName = nil;
+            NSData *data = (file.st_size > 0 && file.st_size <= (off_t)LCSVMaxPluginSize) ?
+                [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL] : nil;
+            if (!LCSVDevicePlugin(data, &installName, &imageVersion, NULL) || !SameTweakFile(tweak)) {
+                tweak.status = @"无法读取 iOS arm64 dylib";
+            } else {
+                tweak.installName = installName;
+                NSString *stem = nil, *fileVersion = LCSVPluginFilenameVersion(filename, &stem);
+                NSString *imageStem = nil, *namedImageVersion = LCSVPluginFilenameVersion(installName, &imageStem);
+                BOOL selfModule = isLoaded || [installName isEqual:@"@rpath/LCSourceView.dylib"];
+                BOOL grid = [imageStem isEqual:@"LCGridLayout"];
+                tweak.builtIn = selfModule || grid;
+                tweak.assetStem = selfModule ? @"LCSourceView" : (grid ? @"LCGridLayout" : (configured[@"asset"] ?: stem));
+                tweak.repository = selfModule ? LCSVSelfRepository : (grid ? LCSVGridRepository : configured[@"repo"]);
+                NSArray *identity = FileIdentity(&file);
+                NSString *recorded = [receipt[@"file"] isEqual:identity] ? receipt[@"version"] : nil;
+                NSString *manualVersion = [configured[@"file"] isEqual:identity] ? configured[@"version"] : nil;
+                tweak.localVersion = recorded ?: manualVersion ?: (isLoaded && !tweak.pendingRestart ? @LCSV_PLUGIN_VERSION :
+                    (namedImageVersion ?: fileVersion ?: imageVersion));
+            }
+            [seen addObject:url.path];
+            [tweaks addObject:tweak];
+        }
+    }
+    return [tweaks sortedArrayUsingComparator:^NSComparisonResult(LCSVInstalledTweak *a, LCSVInstalledTweak *b) {
+        return [a.location localizedStandardCompare:b.location];
+    }];
+}
+
+BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSString *assetStem, NSString *version) {
+    NSComparisonResult unused;
+    BOOL canChooseRepository = !tweak.builtIn;
+    if (!tweak.installName || !SameTweakFile(tweak) ||
+        (repository.length && (!LCSVPluginRepositoryIsValid(repository) || !LCSVPluginStemIsValid(assetStem))) ||
+        (version.length && !LCSVCompareVersions(version, version, &unused)) ||
+        (!canChooseRepository && ![repository isEqual:tweak.repository])) return NO;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *sources = [[defaults dictionaryForKey:SourcesKey] mutableCopy] ?: [NSMutableDictionary new];
+    if (repository.length) {
+        NSMutableDictionary *entry = [@{@"repo":repository, @"asset":assetStem, @"file":FileIdentity(&tweak->_file)} mutableCopy];
+        if (version.length) entry[@"version"] = version;
+        sources[tweak.key] = entry;
+    } else [sources removeObjectForKey:tweak.key];
+    [defaults setObject:sources forKey:SourcesKey];
+    return YES;
+}
+
+void LCSVInstallPlugin(NSURL *download, LCSVInstalledTweak *tweak, LCSVPluginRelease *release, void (^completion)(NSError *)) {
     NSFileManager *files = NSFileManager.defaultManager;
     NSError *error = nil;
     NSNumber *size = nil;
     [download getResourceValue:&size forKey:NSURLFileSizeKey error:&error];
-    NSData *bytes = size.unsignedIntegerValue == release.size ? [NSData dataWithContentsOfURL:download options:NSDataReadingMappedIfSafe error:&error] : nil;
-    if (!LCSVPluginDownloadIsValid(bytes, release)) {
-        error = error ?: LCSVError(@"下载的插件未通过文件或 SHA-256 校验。");
-    } else if (!loadedPlugin) {
-        error = LCSVError(@"请先在 LiveContainer 全局模块根目录安装 LCSourceView.dylib。");
-    }
-    if (error) {
+    NSData *bytes = size.unsignedIntegerValue <= LCSVMaxPluginSize && size.unsignedIntegerValue ?
+        [NSData dataWithContentsOfURL:download options:NSDataReadingMappedIfSafe error:&error] : nil;
+    NSData *image = LCSVVerifiedPluginDownload(bytes, release, tweak.installName);
+    if (!image || !SameTweakFile(tweak)) {
+        error = error ?: LCSVError(image ? @"模块文件已变化，请重新检查更新。" : @"新版未通过 dylib 身份或 SHA-256 校验。");
         dispatch_async(dispatch_get_main_queue(), ^{ completion(error); });
         return;
     }
 
-    // Keep the staging file beside the destination for atomic rename. The loader ignores .pending.
-    NSURL *stage = [[loadedPlugin URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+    NSURL *stage = [[tweak.url URLByDeletingLastPathComponent] URLByAppendingPathComponent:
                     [NSString stringWithFormat:@".LCSourceView.%@.pending", NSUUID.UUID.UUIDString]];
-    [bytes writeToURL:stage options:NSDataWritingWithoutOverwriting error:&error];
+    [image writeToURL:stage options:NSDataWritingWithoutOverwriting error:&error];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (error) { completion(error); return; }
         Class signer = NSClassFromString(@"LCUtils"), shared = NSClassFromString(@"LCSharedUtils");
@@ -82,8 +177,17 @@ void LCSVInstallPlugin(NSURL *download, LCSVPluginRelease *release, void (^compl
                 NSError *failure = signError;
                 if (!failure && (!signedOK || !SignedPluginIsLoadable(stage)))
                     failure = LCSVError(@"LiveContainer 未能验证新版签名，请检查宿主证书。");
-                if (!failure && !LCSVCommitPluginFile(stage, loadedPlugin, &loadedFile))
-                    failure = LCSVError(@"无法替换当前插件，请检查模块是否已移动或禁用。");
+                if (!failure && (!SameTweakFile(tweak) || !LCSVCommitPluginFile(stage, tweak.url, &tweak->_file)))
+                    failure = LCSVError(@"无法替换当前模块，请重新检查更新。");
+                if (!failure) {
+                    struct stat installed;
+                    if (lstat(tweak.url.fileSystemRepresentation, &installed) == 0) {
+                        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+                        NSMutableDictionary *receipts = [[defaults dictionaryForKey:ReceiptsKey] mutableCopy] ?: [NSMutableDictionary new];
+                        receipts[tweak.key] = @{@"file":FileIdentity(&installed), @"version":release.tag};
+                        [defaults setObject:receipts forKey:ReceiptsKey];
+                    }
+                }
                 [files removeItemAtURL:stage error:NULL];
                 completion(failure);
             });

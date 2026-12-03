@@ -1,18 +1,24 @@
 #import "PluginFile.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <arpa/inet.h>
+#import <mach-o/fat.h>
+#import <libkern/OSByteOrder.h>
 #import <fcntl.h>
 #import <sys/file.h>
 #import <unistd.h>
 
 // Read the identity and the signature range from the same thin device image.
-BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature) {
+static BOOL ReadDeviceImage(NSData *data, NSString **name, NSString **version,
+                            struct linkedit_data_command *signature) {
     *signature = (struct linkedit_data_command){0};
     if (data.length < sizeof(struct mach_header_64)) return NO;
     const struct mach_header_64 *header = data.bytes;
     if (header->magic != MH_MAGIC_64 || header->filetype != MH_DYLIB || header->cputype != CPU_TYPE_ARM64 ||
         header->sizeofcmds > data.length - sizeof(*header)) return NO;
     NSUInteger offset = sizeof(*header), end = offset + header->sizeofcmds;
-    BOOL identified = NO, deviceBuild = NO;
+    NSString *installName = nil;
+    uint32_t currentVersion = 0;
+    BOOL deviceBuild = NO;
     for (uint32_t i = 0; i < header->ncmds; i++) {
         if (end - offset < sizeof(struct load_command)) return NO;
         const struct load_command *cmd = (const void *)((const uint8_t *)data.bytes + offset);
@@ -21,13 +27,20 @@ BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature) 
             const struct dylib_command *idCommand = (const void *)cmd;
             if (cmd->cmdsize < sizeof(*idCommand)) return NO;
             uint32_t start = idCommand->dylib.name.offset;
-            const char name[] = "@rpath/LCSourceView.dylib";
-            if (identified || start < sizeof(*idCommand) || start > cmd->cmdsize || cmd->cmdsize - start < sizeof(name) ||
-                memcmp((const char *)cmd + start, name, sizeof(name))) return NO;
-            identified = YES;
+            if (installName || start < sizeof(*idCommand) || start >= cmd->cmdsize) return NO;
+            const char *value = (const char *)cmd + start;
+            const char *terminator = memchr(value, 0, cmd->cmdsize - start);
+            if (!terminator || terminator == value) return NO;
+            installName = [[NSString alloc] initWithBytes:value length:(NSUInteger)(terminator - value)
+                                                encoding:NSUTF8StringEncoding];
+            if (!installName.length) return NO;
+            currentVersion = idCommand->dylib.current_version;
         } else if (cmd->cmd == LC_BUILD_VERSION) {
             const struct build_version_command *build = (const void *)cmd;
             if (cmd->cmdsize < sizeof(*build) || build->platform != PLATFORM_IOS) return NO;
+            deviceBuild = YES;
+        } else if (cmd->cmd == LC_VERSION_MIN_IPHONEOS) {
+            if (cmd->cmdsize < sizeof(struct version_min_command)) return NO;
             deviceBuild = YES;
         } else if (cmd->cmd == LC_CODE_SIGNATURE) {
             if (signature->datasize || cmd->cmdsize < sizeof(*signature)) return NO;
@@ -35,12 +48,58 @@ BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature) 
         }
         offset += cmd->cmdsize;
     }
-    return identified && deviceBuild && offset == end && signature->datasize && signature->dataoff >= end &&
-        signature->dataoff <= data.length && signature->datasize <= data.length - signature->dataoff;
+    if (!installName || !deviceBuild || offset != end ||
+        (signature->datasize && (signature->dataoff < end || signature->dataoff > data.length ||
+         signature->datasize > data.length - signature->dataoff))) return NO;
+    if (name) *name = installName;
+    if (version) {
+        *version = currentVersion ? [NSString stringWithFormat:@"%u.%u.%u",
+                                     currentVersion >> 16, currentVersion >> 8 & 255, currentVersion & 255] : nil;
+    }
+    return YES;
+}
+
+NSData *LCSVDevicePlugin(NSData *data, NSString **name, NSString **version, struct linkedit_data_command *signature) {
+    struct linkedit_data_command signatureInfo;
+    if (!signature) signature = &signatureInfo;
+    if (data.length > LCSVMaxPluginSize) return nil;
+    if (ReadDeviceImage(data, name, version, signature)) return data;
+    if (data.length < sizeof(struct fat_header)) return nil;
+    const struct fat_header *header = data.bytes;
+    uint32_t magic = ntohl(header->magic), count = ntohl(header->nfat_arch);
+    if (magic != FAT_MAGIC && magic != FAT_MAGIC_64) return nil;
+    NSUInteger entrySize = magic == FAT_MAGIC ? sizeof(struct fat_arch) : sizeof(struct fat_arch_64);
+    if (count > 32 || count > (data.length - sizeof(*header)) / entrySize) return nil;
+    NSUInteger tableEnd = sizeof(*header) + count * entrySize;
+    for (uint32_t index = 0; index < count; index++) {
+        const void *entry = (const uint8_t *)data.bytes + sizeof(*header) + index * entrySize;
+        uint64_t offset, size;
+        if (magic == FAT_MAGIC) {
+            const struct fat_arch *arch = entry;
+            if (ntohl(arch->cputype) != CPU_TYPE_ARM64 || ntohl(arch->cpusubtype) != CPU_SUBTYPE_ARM64_ALL) continue;
+            offset = ntohl(arch->offset);
+            size = ntohl(arch->size);
+        } else {
+            const struct fat_arch_64 *arch = entry;
+            if (ntohl(arch->cputype) != CPU_TYPE_ARM64 || ntohl(arch->cpusubtype) != CPU_SUBTYPE_ARM64_ALL) continue;
+            offset = OSSwapBigToHostInt64(arch->offset);
+            size = OSSwapBigToHostInt64(arch->size);
+        }
+        if (offset < tableEnd || offset > data.length || size > data.length - offset) continue;
+        NSData *slice = [data subdataWithRange:NSMakeRange((NSUInteger)offset, (NSUInteger)size)];
+        if (ReadDeviceImage(slice, name, version, signature)) return slice;
+    }
+    return nil;
+}
+
+BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature) {
+    NSString *name = nil;
+    return ReadDeviceImage(data, &name, NULL, signature) && signature->datasize &&
+        [name isEqual:@"@rpath/LCSourceView.dylib"];
 }
 
 static BOOL MatchesDigest(NSData *data, LCSVPluginRelease *release) {
-    if (data.length != release.size) return NO;
+    if (!data.length || data.length > LCSVMaxPluginSize || (release.size && data.length != release.size)) return NO;
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
     NSMutableString *hex = [NSMutableString new];
@@ -51,6 +110,19 @@ static BOOL MatchesDigest(NSData *data, LCSVPluginRelease *release) {
 BOOL LCSVPluginDownloadIsValid(NSData *data, LCSVPluginRelease *release) {
     struct linkedit_data_command signature = {0};
     return MatchesDigest(data, release) && LCSVPluginSignature(data, &signature);
+}
+
+NSData *LCSVVerifiedPluginDownload(NSData *data, LCSVPluginRelease *release, NSString *installedName) {
+    if (!installedName.length || !MatchesDigest(data, release)) return nil;
+    NSString *name = nil;
+    NSData *image = LCSVDevicePlugin(data, &name, NULL, NULL);
+    if (!image || ![name.pathExtension isEqual:@"dylib"]) return nil;
+    if ([installedName isEqual:name]) return image;
+    if ([installedName isEqual:@"@rpath/LCSourceView.dylib"]) return nil;
+    NSString *oldStem = nil, *newStem = nil;
+    LCSVPluginFilenameVersion(installedName, &oldStem);
+    LCSVPluginFilenameVersion(name, &newStem);
+    return [oldStem isEqual:newStem] ? image : nil;
 }
 
 BOOL LCSVCommitPluginFile(NSURL *stage, NSURL *destination, const struct stat *original) {

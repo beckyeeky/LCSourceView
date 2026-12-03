@@ -1,5 +1,7 @@
 #import "../Sources/PluginFile.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <arpa/inet.h>
+#import <mach-o/fat.h>
 
 static void Check(BOOL ok, NSString *message) {
     if (!ok) { NSLog(@"FAIL: %@", message); exit(1); }
@@ -22,6 +24,24 @@ int main(int argc, const char **argv) {
         NSData *binary = [NSData dataWithContentsOfFile:@(argv[1])];
         LCSVPluginRelease *release = ReleaseFor(binary);
         Check(release && LCSVPluginDownloadIsValid(binary, release), @"更新器接受实际构建的设备产物");
+        NSString *installName = nil, *version = nil;
+        Check(LCSVDevicePlugin(binary, &installName, &version, NULL) && [installName isEqual:@"@rpath/LCSourceView.dylib"] &&
+              [version isEqual:@LCSV_PLUGIN_VERSION], @"设备产物包含可读取的已安装版本");
+        Check(LCSVVerifiedPluginDownload(binary, release, installName) &&
+              !LCSVVerifiedPluginDownload(binary, release, @"@rpath/AnotherTweak.dylib"), @"只替换匹配身份的已安装模块");
+        const uint32_t sliceOffset = 4096;
+        struct fat_header wrapper = {htonl(FAT_MAGIC), htonl(1)};
+        struct fat_arch slice = {htonl(CPU_TYPE_ARM64), htonl(CPU_SUBTYPE_ARM64_ALL),
+                                 htonl(sliceOffset), htonl((uint32_t)binary.length), htonl(12)};
+        NSMutableData *universal = [NSMutableData dataWithLength:sliceOffset];
+        [universal replaceBytesInRange:NSMakeRange(0, sizeof(wrapper)) withBytes:&wrapper];
+        [universal replaceBytesInRange:NSMakeRange(sizeof(wrapper), sizeof(slice)) withBytes:&slice];
+        [universal appendData:binary];
+        Check([LCSVVerifiedPluginDownload(universal, ReleaseFor(universal), installName) isEqual:binary],
+              @"先核对通用 dylib 摘要，再提取 iOS arm64 切片");
+        slice.offset = htonl(UINT32_MAX);
+        [universal replaceBytesInRange:NSMakeRange(sizeof(wrapper), sizeof(slice)) withBytes:&slice];
+        Check(!LCSVVerifiedPluginDownload(universal, ReleaseFor(universal), installName), @"拒绝越界的通用 dylib 切片");
         NSMutableData *damaged = [binary mutableCopy];
         ((uint8_t *)damaged.mutableBytes)[damaged.length - 1] ^= 1;
         Check(!LCSVPluginDownloadIsValid(damaged, release), @"拒绝大小相同但摘要不同的下载");

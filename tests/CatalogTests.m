@@ -138,6 +138,32 @@ static void CheckPluginReleases(void) {
         error = nil;
         Check(![LCSVPluginRelease newerRelease:json current:@"1.0" error:&error] && error, @"拒绝错误的插件附件");
     }
+    Check(!LCSVPluginRepositoryIsValid(@"owner/../other") && LCSVPluginRepositoryIsValid(@"Kan9e/LCGridLayout"), @"校验 GitHub 仓库路径");
+    NSString *stem = nil;
+    Check([LCSVPluginFilenameVersion(@"@rpath/LCGridLayout_v24.dylib", &stem) isEqual:@"v24"] &&
+          [stem isEqual:@"LCGridLayout"], @"识别 LCGridLayout 的已安装版本");
+    NSString *gridAsset = @"LCGridLayout_v0.0.6.dylib";
+    NSString *gridURL = @"https://github.com/Kan9e/LCGridLayout/releases/download/v0.0.6/LCGridLayout_v0.0.6.dylib";
+    NSDictionary *grid = @{@"tag_name":@"v0.0.6", @"draft":@(NO), @"prerelease":@(NO), @"assets":@[
+        @{@"name":gridAsset, @"browser_download_url":gridURL, @"size":@456,
+          @"digest":[@"sha256:" stringByAppendingString:hex]}]};
+    error = nil;
+    release = [LCSVPluginRelease newerRelease:grid current:@"v24" repository:LCSVGridRepository assetStem:@"LCGridLayout" error:&error];
+    Check(!error && [release.url.absoluteString isEqual:gridURL], @"旧版整数标签可更新到 LCGridLayout 的新版本系列");
+    NSString *sums = [NSString stringWithFormat:@"%@  LCGridLayout_v0.0.6-source.zip\n%@ *%@\n", hex, hex, gridAsset];
+    release = [LCSVPluginRelease gridRelease:@"v0.0.6" current:@"24" checksums:sums error:&error];
+    Check(!error && [release.digest isEqual:hex] && [release.url.absoluteString isEqual:gridURL],
+          @"REST 被限流时可验证 LCGridLayout 的正式附件");
+    Check(![LCSVPluginRelease gridRelease:@"v24" current:@"0.0.6" checksums:sums error:&error] && !error,
+          @"拒绝从 LCGridLayout 新版本系列退到历史整数标签");
+    Check(![LCSVPluginRelease gridRelease:@"v0.0.7" current:@"0.0.6" checksums:sums error:&error] && error,
+          @"SHA-256 清单必须包含对应版本的精确文件名");
+    NSDictionary *generic = @{@"tag_name":@"2.5", @"draft":@(NO), @"prerelease":@(NO), @"assets":@[
+        @{@"name":@"Demo-v2.5.dylib", @"browser_download_url":@"https://github.com/owner/releases/releases/download/2.5/Demo-v2.5.dylib",
+          @"size":@456, @"digest":[@"sha256:" stringByAppendingString:hex]}]};
+    error = nil;
+    release = [LCSVPluginRelease newerRelease:generic current:@"2.4" repository:@"owner/releases" assetStem:@"Demo" error:&error];
+    Check(!error && [release.assetName isEqual:@"Demo-v2.5.dylib"], @"可比较用户绑定的仓库及带版本附件");
 }
 
 int main(void) {

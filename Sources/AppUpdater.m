@@ -1,6 +1,7 @@
 #import "AppUpdater.h"
 #import "AppUpdateFiles.h"
 #import "UpdateIPA.h"
+#import "PluginUpdater.h"
 
 NSNotificationName const LCSVAppUpdateChanged = @"LCSourceView.appUpdateChanged";
 
@@ -179,6 +180,10 @@ static NSURL *FetchIPA(NSURL *url, NSURL *temp, NSError **error) {
 }
 - (void)start:(NSArray<LCSVApp *> *)apps automatic:(BOOL)automatic {
     if (self.busy || self.signerUnavailable || !apps.count) return;
+    if (LCSVPluginUpdater.shared.installing) {
+        if (!automatic) { self.status = @"模块更新进行中，完成后可更新 App。"; [self announce]; }
+        return;
+    }
     if (!PrimaryHost()) {
         if (!automatic) { self.status = @"请在主 LiveContainer 中更新应用。"; [self announce]; }
         return;
