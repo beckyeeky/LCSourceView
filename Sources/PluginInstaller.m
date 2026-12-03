@@ -145,21 +145,19 @@ BOOL LCSVConfigureTweak(LCSVInstalledTweak *tweak, NSString *repository, NSStrin
     BOOL canChooseRepository = !tweak.builtIn;
     if (!SameTweakFile(tweak) || (repository.length && !LCSVPluginRepositoryIsValid(repository)) ||
         (version.length && !LCSVCompareVersions(version, version, &unused)) ||
-        (!canChooseRepository && ![repository isEqual:tweak.repository])) return NO;
+        (!canChooseRepository && repository && ![repository isEqual:tweak.repository])) return NO;
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSMutableDictionary *sources = [[defaults dictionaryForKey:SourcesKey] mutableCopy] ?: [NSMutableDictionary new];
-    if (repository.length) {
-        NSDictionary *existing = sources[tweak.key];
-        NSMutableDictionary *entry = [@{@"repo":repository, @"file":FileIdentity(&tweak->_file)} mutableCopy];
-        if ([existing[@"repo"] isEqual:repository]) {
-            if (existing[@"asset"]) entry[@"asset"] = existing[@"asset"];
-            if (!version && [existing[@"file"] isEqual:entry[@"file"]]) entry[@"version"] = existing[@"version"];
-        }
-        if (version.length) entry[@"version"] = version;
-        sources[tweak.key] = entry;
-    } else if ([tweak.installName isEqual:@"@rpath/LCFloatingMenu.dylib"]) {
-        sources[tweak.key] = @{@"repo":@""};
-    } else [sources removeObjectForKey:tweak.key];
+    NSDictionary *existing = sources[tweak.key];
+    NSArray *identity = FileIdentity(&tweak->_file);
+    NSString *savedRepo = repository ?: existing[@"repo"];
+    NSString *savedVersion = version ?: ([existing[@"file"] isEqual:identity] ? existing[@"version"] : nil);
+    NSMutableDictionary *entry = [NSMutableDictionary new];
+    if (savedRepo.length || (savedRepo && [tweak.installName isEqual:@"@rpath/LCFloatingMenu.dylib"])) entry[@"repo"] = savedRepo;
+    if ([savedRepo isEqual:existing[@"repo"]] && existing[@"asset"]) entry[@"asset"] = existing[@"asset"];
+    if (savedVersion.length) { entry[@"file"] = identity; entry[@"version"] = savedVersion; }
+    if (entry.count) sources[tweak.key] = entry;
+    else [sources removeObjectForKey:tweak.key];
     [defaults setObject:sources forKey:SourcesKey];
     return YES;
 }

@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-#define LCSV_PLUGIN_VERSION "1.2.1"
+#define LCSV_PLUGIN_VERSION "1.3.0"
 extern NSString *const LCSVSelfRepository;
 extern NSString *const LCSVGridRepository;
 extern NSString *const LCSVFloatingRepository;
@@ -26,5 +26,7 @@ BOOL LCSVPluginCompareVersions(NSString *repo, NSString *release, NSString *loca
                    assetStem:(NSString *)stem error:(NSError **)error;
 + (instancetype)newerRelease:(id)json current:(NSString *)current repository:(NSString *)repo
                   assetStems:(NSArray<NSString *> *)stems error:(NSError **)error;
++ (instancetype)matchingRelease:(id)json repository:(NSString *)repo assetStems:(NSArray<NSString *> *)stems;
++ (NSString *)formalTagFromJSON:(id)json;
 + (instancetype)gridRelease:(NSString *)tag current:(NSString *)current checksums:(NSString *)checksums error:(NSError **)error;
 @end

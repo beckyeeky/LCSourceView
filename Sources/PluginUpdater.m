@@ -1,17 +1,44 @@
 #import "PluginUpdater.h"
 #import "AppUpdater.h"
 #import "Catalog.h"
+#import <UIKit/UIKit.h>
 
 NSNotificationName const LCSVPluginUpdateChanged = @"LCSourceView.PluginUpdateChanged";
 static NSString *const DisableChecks = @"LCSourceView.DisablePluginUpdateChecks";
+static NSString *const SubscriptionKey = @"LCSourceView.DylibSubscriptions";
 
 typedef void (^LCSVReleasePayload)(id json, NSString *gridTag, NSString *checksums, NSError *error);
 typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSError *error);
 
+@interface LCSVRepositoryCheck : NSObject
+@property(nonatomic,strong) id json;
+@property(nonatomic,copy) NSString *gridTag, *checksums;
+@property(nonatomic,strong) NSError *error;
+- (LCSVPluginRelease *)releaseForTweak:(LCSVInstalledTweak *)tweak repository:(NSString *)repo
+                              strict:(BOOL)strict error:(NSError **)error;
+@end
+
+@implementation LCSVRepositoryCheck
+- (LCSVPluginRelease *)releaseForTweak:(LCSVInstalledTweak *)tweak repository:(NSString *)repo
+                              strict:(BOOL)strict error:(NSError **)error {
+    if (self.error) {
+        if (error) *error = self.error;
+        return nil;
+    }
+    if (self.gridTag) {
+        if (strict && ![tweak.assetStems containsObject:@"LCGridLayout"]) return nil;
+        return [LCSVPluginRelease gridRelease:self.gridTag current:nil checksums:self.checksums error:error];
+    }
+    if (strict) return [LCSVPluginRelease matchingRelease:self.json repository:repo assetStems:tweak.assetStems];
+    return [LCSVPluginRelease newerRelease:self.json current:nil repository:repo assetStems:tweak.assetStems error:error];
+}
+@end
+
 @interface LCSVPluginUpdater ()
 @property(nonatomic,copy) NSArray<LCSVInstalledTweak *> *tweaks;
 @property(nonatomic,copy) NSString *status;
-@property(nonatomic) BOOL busy, installing;
+@property(nonatomic,copy) NSDictionary<NSString *, NSString *> *subscriptionStatus;
+@property(nonatomic) BOOL busy, installing, subscriptionCheckPending;
 @property(nonatomic,strong) NSDate *lastCheck;
 @property(nonatomic,strong) NSMutableSet<NSString *> *pending;
 @end
@@ -23,6 +50,46 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     dispatch_once(&once, ^{ instance = [self new]; instance.pending = [NSMutableSet new]; });
     return instance;
 }
+- (NSArray<NSString *> *)subscriptions {
+    return [NSUserDefaults.standardUserDefaults stringArrayForKey:SubscriptionKey] ?: @[];
+}
+- (BOOL)addSubscription:(NSString *)input {
+    NSString *repo = LCSVPluginRepositoryFromInput(input);
+    if (!repo) return NO;
+    NSMutableArray *repos = [self.subscriptions mutableCopy];
+    for (NSString *saved in repos) if ([saved caseInsensitiveCompare:repo] == NSOrderedSame) return YES;
+    [repos addObject:repo];
+    [NSUserDefaults.standardUserDefaults setObject:repos forKey:SubscriptionKey];
+    [self subscriptionsChanged];
+    return YES;
+}
+- (void)removeSubscription:(NSString *)repository {
+    NSMutableArray *repos = [self.subscriptions mutableCopy];
+    [repos removeObject:repository];
+    [NSUserDefaults.standardUserDefaults setObject:repos forKey:SubscriptionKey];
+    [self subscriptionsChanged];
+}
+- (void)subscriptionsChanged {
+    if (self.busy) {
+        self.subscriptionCheckPending = YES;
+        [self changed];
+    } else [self checkManually:YES];
+}
+- (void)checkPendingSubscriptions {
+    if (!self.subscriptionCheckPending) return;
+    self.subscriptionCheckPending = NO;
+    [self checkManually:YES];
+}
+- (void)startAutomaticChecks {
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification])
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(becameActive:) name:name object:nil];
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:15 * 60 repeats:YES block:^(NSTimer *sender) {
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self checkManually:NO];
+    }];
+    timer.tolerance = 60;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) [self checkManually:NO];
+}
+- (void)becameActive:(NSNotification *)notification { [self checkManually:NO]; }
 - (BOOL)automaticallyChecks { return ![NSUserDefaults.standardUserDefaults boolForKey:DisableChecks]; }
 - (void)setAutomaticallyChecks:(BOOL)enabled {
     [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:DisableChecks];
@@ -54,18 +121,20 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         NSArray<LCSVInstalledTweak *> *installed = LCSVInstalledTweaks();
         dispatch_async(dispatch_get_main_queue(), ^{
             self.tweaks = installed;
-            NSMutableArray *repos = [NSMutableArray new];
+            NSMutableDictionary<NSString *, NSString *> *uniqueRepos = [NSMutableDictionary new];
+            if (checkReleases)
+                for (NSString *repo in self.subscriptions) uniqueRepos[repo.lowercaseString] = repo;
             for (LCSVInstalledTweak *tweak in installed) {
                 tweak.pendingRestart |= [self.pending containsObject:tweak.key];
                 if (tweak.pendingRestart) tweak.status = @"重启 LiveContainer 后生效";
-                else if (!tweak.repository.length) tweak.status = @"点按绑定 GitHub 仓库";
-                else if (!checkReleases) tweak.status = @"尚未检查更新";
+                else if (!checkReleases) tweak.status = tweak.repository.length ? @"尚未检查更新" : @"未关联仓库";
                 else {
                     tweak.status = @"等待检查";
-                    if (![repos containsObject:tweak.repository]) [repos addObject:tweak.repository];
+                    if (tweak.repository.length) uniqueRepos[tweak.repository.lowercaseString] = tweak.repository;
                 }
             }
-            [self checkRepositories:repos index:0 failures:0 manual:manual];
+            NSArray<NSString *> *repos = [uniqueRepos.allValues sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+            [self checkRepositories:repos index:0 results:[NSMutableDictionary new] manual:manual checkReleases:checkReleases];
         });
     });
 }
@@ -110,7 +179,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         NSInteger code = response.statusCode;
         if (manifest && !error && code == 404) {
             [self fetchRepository:repo manifest:NO completion:completion];
-        } else if (!manifest && [repo isEqual:LCSVGridRepository] && (code == 403 || code == 429)) {
+        } else if (!manifest && [repo caseInsensitiveCompare:LCSVGridRepository] == NSOrderedSame && (code == 403 || code == 429)) {
             [self fetchGridChecksums:completion];
         } else if (!error && code == 200 && data.length && data.length <= 1024 * 1024) {
             NSError *parseError = nil;
@@ -123,42 +192,95 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     }];
 }
 
-- (void)checkRepositories:(NSArray<NSString *> *)repos index:(NSUInteger)index failures:(NSUInteger)failures manual:(BOOL)manual {
+- (void)checkRepositories:(NSArray<NSString *> *)repos index:(NSUInteger)index
+                   results:(NSMutableDictionary<NSString *, LCSVRepositoryCheck *> *)results
+                    manual:(BOOL)manual checkReleases:(BOOL)checkReleases {
     if (index == repos.count) {
-        self.busy = NO;
-        if (failures) self.lastCheck = [NSDate dateWithTimeIntervalSinceNow:-(6 * 3600 - 15 * 60)];
-        NSUInteger count = self.availableUpdates.count;
-        self.status = manual || count || failures ?
-            [NSString stringWithFormat:@"%lu 个模块可更新%@", (unsigned long)count, failures ? @"，部分检查失败" : @""] : nil;
-        [self changed];
+        [self finishChecks:results manual:manual checkReleases:checkReleases];
         return;
     }
     NSString *repo = repos[index];
     self.status = [NSString stringWithFormat:@"正在检查 %@…", repo];
     [self changed];
-    [self fetchRepository:repo manifest:[repo isEqual:LCSVSelfRepository]
+    [self fetchRepository:repo manifest:[repo caseInsensitiveCompare:LCSVSelfRepository] == NSOrderedSame
                completion:^(id json, NSString *gridTag, NSString *checksums, NSError *error) {
-        NSUInteger failed = failures;
-        for (LCSVInstalledTweak *tweak in self.tweaks) {
-            if (tweak.pendingRestart || ![tweak.repository isEqual:repo]) continue;
-            NSError *problem = error;
-            LCSVPluginRelease *release = nil;
-            if (!problem) {
-                NSString *current = tweak.installName ? tweak.localVersion : nil;
-                release = gridTag ? [LCSVPluginRelease gridRelease:gridTag current:current checksums:checksums error:&problem] :
-                    [LCSVPluginRelease newerRelease:json current:current repository:repo assetStems:tweak.assetStems error:&problem];
-            }
-            if (problem) failed++;
-            if (problem) tweak.status = problem.localizedDescription;
-            else if (!tweak.installName) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 本地 dylib 无法校验", release.tag];
-            else if (!tweak.localVersion.length) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 点按填写本地版本", release.tag];
-            else {
-                tweak.availableRelease = release;
-                tweak.status = release ? [NSString stringWithFormat:@"可更新至 %@", release.tag] : @"已是最新版";
-            }
-        }
-        [self checkRepositories:repos index:index + 1 failures:failed manual:manual];
+        LCSVRepositoryCheck *result = [LCSVRepositoryCheck new];
+        result.json = json;
+        result.gridTag = gridTag;
+        result.checksums = checksums;
+        result.error = error;
+        if (!error && !gridTag && ![LCSVPluginRelease formalTagFromJSON:json])
+            result.error = LCSVError(@"无法识别正式 Release 版本。");
+        results[repo.lowercaseString] = result;
+        [self checkRepositories:repos index:index + 1 results:results manual:manual checkReleases:checkReleases];
     }];
+}
+- (void)finishChecks:(NSDictionary<NSString *, LCSVRepositoryCheck *> *)results
+               manual:(BOOL)manual checkReleases:(BOOL)checkReleases {
+    NSArray<NSString *> *subscriptions = self.subscriptions;
+    NSMutableDictionary<NSString *, NSNumber *> *matched = [NSMutableDictionary new];
+    BOOL failed = NO;
+    if (checkReleases) for (LCSVInstalledTweak *tweak in self.tweaks) {
+        LCSVPluginRelease *release = nil;
+        NSError *problem = nil;
+        NSComparisonResult order = NSOrderedSame;
+        BOOL current = NO;
+        if (tweak.repository.length) {
+            LCSVRepositoryCheck *result = results[tweak.repository.lowercaseString];
+            NSString *tag = result.gridTag ?: [LCSVPluginRelease formalTagFromJSON:result.json];
+            current = tweak.installName && LCSVPluginCompareVersions(tweak.repository, tag, tweak.localVersion, &order) &&
+                order != NSOrderedDescending;
+            if (!current) release = [result releaseForTweak:tweak repository:tweak.repository strict:NO error:&problem];
+        } else {
+            NSString *match = nil;
+            for (NSString *repo in subscriptions) {
+                LCSVPluginRelease *candidate = [results[repo.lowercaseString] releaseForTweak:tweak repository:repo strict:YES error:NULL];
+                if (!candidate) continue;
+                if (match) {
+                    problem = LCSVError(@"多个订阅都匹配，请点按指定此模块的仓库。");
+                    break;
+                }
+                match = repo;
+                release = candidate;
+            }
+            if (match && !problem) tweak.repository = match;
+        }
+        if (tweak.repository.length) {
+            NSString *key = tweak.repository.lowercaseString;
+            matched[key] = @(matched[key].unsignedIntegerValue + 1);
+        }
+        if (tweak.pendingRestart) continue;
+        if (problem) { tweak.status = problem.localizedDescription; failed = YES; }
+        else if (current) tweak.status = order == NSOrderedAscending ? @"本地版本比 Release 新" : @"已是最新版";
+        else if (!release) tweak.status = @"未匹配订阅，点按可绑定仓库";
+        else if (!tweak.installName) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 本地 dylib 无法校验", release.tag];
+        else if (!LCSVPluginCompareVersions(tweak.repository, release.tag, tweak.localVersion, &order))
+            tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 点按填写本地版本", release.tag];
+        else if (order == NSOrderedDescending) {
+            tweak.availableRelease = release;
+            tweak.status = [NSString stringWithFormat:@"可更新至 %@", release.tag];
+        } else tweak.status = order == NSOrderedAscending ? @"本地版本比 Release 新" : @"已是最新版";
+    }
+
+    NSMutableDictionary *status = [NSMutableDictionary new];
+    for (NSString *repo in subscriptions) {
+        LCSVRepositoryCheck *result = results[repo.lowercaseString];
+        NSString *tag = result.gridTag ?: [LCSVPluginRelease formalTagFromJSON:result.json];
+        NSUInteger count = matched[repo.lowercaseString].unsignedIntegerValue;
+        if (result.error) { status[repo] = result.error.localizedDescription; failed = YES; }
+        else if (tag) status[repo] = count ?
+            [NSString stringWithFormat:@"最新 %@ · %lu 份已安装", tag, (unsigned long)count] :
+            [NSString stringWithFormat:@"最新 %@ · 未匹配本机 dylib", tag];
+        else status[repo] = @"尚未检查";
+    }
+    self.subscriptionStatus = status;
+    self.busy = NO;
+    if (failed) self.lastCheck = [NSDate dateWithTimeIntervalSinceNow:-(6 * 3600 - 15 * 60)];
+    NSUInteger count = self.availableUpdates.count;
+    self.status = manual || count || failed ?
+        [NSString stringWithFormat:@"%lu 个模块可更新%@", (unsigned long)count, failed ? @"，部分检查失败" : @""] : nil;
+    [self changed];
+    [self checkPendingSubscriptions];
 }
 
 - (void)install:(NSArray<LCSVInstalledTweak *> *)tweaks {
@@ -185,6 +307,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
                        (unsigned long)successes, (unsigned long)(index - successes),
                        successes ? @"。重启 LiveContainer 后生效。" : @"。"];
         [self changed];
+        [self checkPendingSubscriptions];
         return;
     }
     LCSVInstalledTweak *tweak = tweaks[index];

@@ -113,14 +113,24 @@ static BOOL IsAssetURL(id value, NSString *repo, NSString *tag, NSString *name) 
     return [self resolveRelease:json current:current repository:repo assetStems:stems allowUnmatched:!pinned error:error];
 }
 
++ (instancetype)matchingRelease:(id)json repository:(NSString *)repo assetStems:(NSArray<NSString *> *)stems {
+    return [self resolveRelease:json current:nil repository:repo assetStems:stems allowUnmatched:NO error:NULL];
+}
+
++ (NSString *)formalTagFromJSON:(id)json {
+    if (![json isKindOfClass:NSDictionary.class]) return nil;
+    NSString *tag = [json objectForKey:@"tag_name"];
+    return IsReleaseTag(tag) && [[json objectForKey:@"draft"] isEqual:@(NO)] &&
+        [[json objectForKey:@"prerelease"] isEqual:@(NO)] ? tag : nil;
+}
+
 + (instancetype)resolveRelease:(id)json current:(NSString *)current repository:(NSString *)repo
                      assetStems:(NSArray<NSString *> *)stems allowUnmatched:(BOOL)allowUnmatched error:(NSError **)error {
     NSDictionary *release = [json isKindOfClass:NSDictionary.class] ? json : nil;
-    NSString *tag = [release objectForKey:@"tag_name"];
+    NSString *tag = [self formalTagFromJSON:release];
     NSComparisonResult order = NSOrderedDescending;
-    if (!IsReleaseTag(tag) || !LCSVPluginRepositoryIsValid(repo) ||
-        (current.length && !LCSVPluginCompareVersions(repo, tag, current, &order)) ||
-        ![[release objectForKey:@"draft"] isEqual:@(NO)] || ![[release objectForKey:@"prerelease"] isEqual:@(NO)]) {
+    if (!tag || !LCSVPluginRepositoryIsValid(repo) ||
+        (current.length && !LCSVPluginCompareVersions(repo, tag, current, &order))) {
         if (error) *error = LCSVError(@"无法识别正式发布版本。");
         return nil;
     }

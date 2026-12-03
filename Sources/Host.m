@@ -1,6 +1,7 @@
 #import "Browser.h"
 #import "AppUpdater.h"
 #import "PluginInstaller.h"
+#import "PluginUpdater.h"
 
 // Selectors exported by LiveContainer's NSUserDefaults category (utils.h).
 @interface NSUserDefaults (LCSVHostState)
@@ -132,6 +133,7 @@ __attribute__((constructor)) static void LCSVStart(void) {
         [LCSVStore commitAtHostStartup];
         [LCSVAppUpdater activateAtHostStartup];
         dispatch_async(dispatch_get_main_queue(), ^{
+            [LCSVPluginUpdater.shared startAutomaticChecks];
             LCSVMount *mount = [LCSVMount new];
             NSTimer *timer = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t) { [mount tick]; }];
             timer.tolerance = 0.1;

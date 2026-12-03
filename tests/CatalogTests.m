@@ -179,6 +179,15 @@ static void CheckPluginReleases(void) {
     error = nil;
     release = [LCSVPluginRelease newerRelease:multiple current:@"2.4" repository:@"owner/releases" assetStems:@[@"Demo", @"LocalRename"] error:&error];
     Check(!error && [release.assetName isEqual:@"Demo-v2.5.dylib"], @"有多个附件时匹配本地二进制名称");
+    Check([[LCSVPluginRelease formalTagFromJSON:multiple] isEqual:@"2.5"] &&
+          [LCSVPluginRelease matchingRelease:multiple repository:@"owner/releases" assetStems:@[@"Demo"]],
+          @"仓库订阅能独立读取正式版本，并关联同名 dylib");
+    Check(![LCSVPluginRelease matchingRelease:generic repository:@"owner/releases" assetStems:@[@"Unrelated"]],
+          @"即使仓库只有一个附件，订阅也不会关联不相干的本地文件");
+    [multiple setObject:@(YES) forKey:@"prerelease"];
+    Check(![LCSVPluginRelease formalTagFromJSON:multiple] &&
+          ![LCSVPluginRelease matchingRelease:multiple repository:@"owner/releases" assetStems:@[@"Demo"]],
+          @"订阅跳过预发布版本");
 }
 
 int main(void) {
