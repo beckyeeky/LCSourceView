@@ -22,6 +22,10 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
     [controller presentViewController:alert animated:YES completion:nil];
 }
 
+@interface LCSVTweakBrowser ()
+@property(nonatomic,strong) NSTimer *inventoryTimer;
+@end
+
 @implementation LCSVTweakBrowser
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -37,9 +41,20 @@ void LCSVConfirmTweakUpdates(UIViewController *controller, NSArray<LCSVInstalled
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    LCSVPluginUpdater *updater = LCSVPluginUpdater.shared;
-    if (updater.automaticallyChecks) [updater checkManually:NO];
-    else [updater scanInstalled];
+    [LCSVPluginUpdater.shared checkManually:NO];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    self.inventoryTimer = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *timer) {
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive)
+            [LCSVPluginUpdater.shared refreshRemovedTweaks];
+    }];
+    self.inventoryTimer.tolerance = 1;
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.inventoryTimer invalidate];
+    self.inventoryTimer = nil;
 }
 - (void)tweaksChanged:(NSNotification *)notification { [self reloadTweaks]; }
 - (void)reloadTweaks {

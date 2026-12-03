@@ -11,7 +11,7 @@ extern NSNotificationName const LCSVPluginUpdateChanged;
 @property(nonatomic,readonly,copy) NSString *status;
 @property(nonatomic,readonly) BOOL busy, installing;
 @property(nonatomic) BOOL automaticallyChecks;
-- (void)scanInstalled;
+- (void)refreshRemovedTweaks;
 - (void)startAutomaticChecks;
 - (BOOL)addSubscription:(NSString *)input;
 - (void)removeSubscription:(NSString *)repository;

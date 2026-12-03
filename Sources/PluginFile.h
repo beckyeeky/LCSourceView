@@ -4,6 +4,7 @@
 
 NSString *LCSVCanonicalTweakPath(NSURL *url);
 NSString *LCSVRelativeTweakPath(NSString *root, NSString *path);
+BOOL LCSVPluginFileWasRemoved(NSURL *url);
 BOOL LCSVPluginSignature(NSData *data, struct linkedit_data_command *signature);
 BOOL LCSVPluginDownloadIsValid(NSData *data, LCSVPluginRelease *release);
 NSData *LCSVDevicePlugin(NSData *data, NSString **name, NSString **version, struct linkedit_data_command *signature);

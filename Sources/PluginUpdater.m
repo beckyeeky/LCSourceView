@@ -1,6 +1,7 @@
 #import "PluginUpdater.h"
 #import "AppUpdater.h"
 #import "Catalog.h"
+#import "PluginFile.h"
 #import <UIKit/UIKit.h>
 
 NSNotificationName const LCSVPluginUpdateChanged = @"LCSourceView.PluginUpdateChanged";
@@ -38,9 +39,10 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
 @property(nonatomic,copy) NSArray<LCSVInstalledTweak *> *tweaks;
 @property(nonatomic,copy) NSString *status;
 @property(nonatomic,copy) NSDictionary<NSString *, NSString *> *subscriptionStatus;
-@property(nonatomic) BOOL busy, installing, subscriptionCheckPending;
+@property(nonatomic) BOOL busy, installing, subscriptionCheckPending, inventoryRefreshPending;
 @property(nonatomic,strong) NSDate *lastCheck;
 @property(nonatomic,strong) NSMutableSet<NSString *> *pending;
+@property(nonatomic,copy) NSDictionary<NSString *, LCSVRepositoryCheck *> *releaseResults;
 @end
 
 @implementation LCSVPluginUpdater
@@ -75,10 +77,15 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         [self changed];
     } else [self checkManually:YES];
 }
-- (void)checkPendingSubscriptions {
-    if (!self.subscriptionCheckPending) return;
-    self.subscriptionCheckPending = NO;
-    [self checkManually:YES];
+- (void)runPendingChecks {
+    if (self.subscriptionCheckPending) {
+        self.subscriptionCheckPending = NO;
+        self.inventoryRefreshPending = NO;
+        [self checkManually:YES];
+    } else if (self.inventoryRefreshPending) {
+        self.inventoryRefreshPending = NO;
+        [self scanInstalled];
+    }
 }
 - (void)startAutomaticChecks {
     for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification, UISceneDidActivateNotification])
@@ -105,13 +112,35 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     [NSNotificationCenter.defaultCenter postNotificationName:LCSVPluginUpdateChanged object:self];
 }
 - (void)checkManually:(BOOL)manual {
+    if (!manual && (self.busy || !self.automaticallyChecks ||
+                    (self.lastCheck && self.lastCheck.timeIntervalSinceNow > -6 * 3600))) {
+        [self scanInstalled];
+        return;
+    }
     if (self.busy) return;
-    if (!manual && (!self.automaticallyChecks || (self.lastCheck && self.lastCheck.timeIntervalSinceNow > -6 * 3600))) return;
     self.lastCheck = NSDate.date;
     [self scanCheckingReleases:YES manual:manual];
 }
+- (void)refreshRemovedTweaks {
+    if ([self pruneMissingTweaks]) [self scanInstalled];
+}
+- (BOOL)pruneMissingTweaks {
+    NSIndexSet *removed = [self.tweaks indexesOfObjectsPassingTest:^BOOL(LCSVInstalledTweak *tweak, NSUInteger index, BOOL *stop) {
+        return LCSVPluginFileWasRemoved(tweak.url);
+    }];
+    if (!removed.count) return NO;
+    NSMutableArray *remaining = [self.tweaks mutableCopy];
+    for (LCSVInstalledTweak *tweak in [remaining objectsAtIndexes:removed]) [self.pending removeObject:tweak.key];
+    [remaining removeObjectsAtIndexes:removed];
+    self.tweaks = remaining;
+    if (!self.busy) self.status = nil;
+    [self changed];
+    return YES;
+}
 - (void)scanInstalled {
-    if (!self.busy && !self.tweaks) [self scanCheckingReleases:NO manual:NO];
+    [self pruneMissingTweaks];
+    if (self.busy) { self.inventoryRefreshPending = YES; return; }
+    [self scanCheckingReleases:NO manual:NO];
 }
 - (void)scanCheckingReleases:(BOOL)checkReleases manual:(BOOL)manual {
     self.busy = YES;
@@ -133,8 +162,12 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
                     if (tweak.repository.length) uniqueRepos[tweak.repository.lowercaseString] = tweak.repository;
                 }
             }
+            if (!checkReleases) {
+                [self finishChecks:self.releaseResults manual:NO checkReleases:NO];
+                return;
+            }
             NSArray<NSString *> *repos = [uniqueRepos.allValues sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
-            [self checkRepositories:repos index:0 results:[NSMutableDictionary new] manual:manual checkReleases:checkReleases];
+            [self checkRepositories:repos index:0 results:[NSMutableDictionary new] manual:manual];
         });
     });
 }
@@ -194,9 +227,10 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
 
 - (void)checkRepositories:(NSArray<NSString *> *)repos index:(NSUInteger)index
                    results:(NSMutableDictionary<NSString *, LCSVRepositoryCheck *> *)results
-                    manual:(BOOL)manual checkReleases:(BOOL)checkReleases {
+                    manual:(BOOL)manual {
     if (index == repos.count) {
-        [self finishChecks:results manual:manual checkReleases:checkReleases];
+        self.releaseResults = results;
+        [self finishChecks:results manual:manual checkReleases:YES];
         return;
     }
     NSString *repo = repos[index];
@@ -212,7 +246,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         if (!error && !gridTag && ![LCSVPluginRelease formalTagFromJSON:json])
             result.error = LCSVError(@"无法识别正式 Release 版本。");
         results[repo.lowercaseString] = result;
-        [self checkRepositories:repos index:index + 1 results:results manual:manual checkReleases:checkReleases];
+        [self checkRepositories:repos index:index + 1 results:results manual:manual];
     }];
 }
 - (void)finishChecks:(NSDictionary<NSString *, LCSVRepositoryCheck *> *)results
@@ -220,7 +254,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     NSArray<NSString *> *subscriptions = self.subscriptions;
     NSMutableDictionary<NSString *, NSNumber *> *matched = [NSMutableDictionary new];
     BOOL failed = NO;
-    if (checkReleases) for (LCSVInstalledTweak *tweak in self.tweaks) {
+    if (results) for (LCSVInstalledTweak *tweak in self.tweaks) {
         LCSVPluginRelease *release = nil;
         NSError *problem = nil;
         NSComparisonResult order = NSOrderedSame;
@@ -252,7 +286,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
         if (tweak.pendingRestart) continue;
         if (problem) { tweak.status = problem.localizedDescription; failed = YES; }
         else if (current) tweak.status = order == NSOrderedAscending ? @"本地版本比 Release 新" : @"已是最新版";
-        else if (!release) tweak.status = @"未匹配订阅，点按可绑定仓库";
+        else if (!release) tweak.status = tweak.repository.length ? @"尚未检查更新" : @"未匹配订阅，点按可绑定仓库";
         else if (!tweak.installName) tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 本地 dylib 无法校验", release.tag];
         else if (!LCSVPluginCompareVersions(tweak.repository, release.tag, tweak.localVersion, &order))
             tweak.status = [NSString stringWithFormat:@"Release %@ 已匹配 · 点按填写本地版本", release.tag];
@@ -275,12 +309,12 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
     }
     self.subscriptionStatus = status;
     self.busy = NO;
-    if (failed) self.lastCheck = [NSDate dateWithTimeIntervalSinceNow:-(6 * 3600 - 15 * 60)];
+    if (checkReleases && failed) self.lastCheck = [NSDate dateWithTimeIntervalSinceNow:-(6 * 3600 - 15 * 60)];
     NSUInteger count = self.availableUpdates.count;
     self.status = manual || count || failed ?
         [NSString stringWithFormat:@"%lu 个模块可更新%@", (unsigned long)count, failed ? @"，部分检查失败" : @""] : nil;
     [self changed];
-    [self checkPendingSubscriptions];
+    [self runPendingChecks];
 }
 
 - (void)install:(NSArray<LCSVInstalledTweak *> *)tweaks {
@@ -307,7 +341,7 @@ typedef void (^LCSVHTTPResult)(NSData *data, NSHTTPURLResponse *response, NSErro
                        (unsigned long)successes, (unsigned long)(index - successes),
                        successes ? @"。重启 LiveContainer 后生效。" : @"。"];
         [self changed];
-        [self checkPendingSubscriptions];
+        [self runPendingChecks];
         return;
     }
     LCSVInstalledTweak *tweak = tweaks[index];

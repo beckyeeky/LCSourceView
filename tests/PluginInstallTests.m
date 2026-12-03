@@ -53,6 +53,7 @@ int main(int argc, const char **argv) {
         NSURL *stage = [root URLByAppendingPathComponent:@"test.pending"];
         NSData *old = [@"old" dataUsingEncoding:NSUTF8StringEncoding];
         Check([old writeToURL:installed atomically:YES], @"创建已有安装");
+        Check(!LCSVPluginFileWasRemoved(installed), @"保留仍存在的已安装模块");
         NSString *canonicalRoot = LCSVCanonicalTweakPath(root);
         NSString *alias = [root.path stringByAppendingString:@"//./LCSourceView.dylib"];
         NSString *canonicalFile = LCSVCanonicalTweakPath([NSURL fileURLWithPath:alias]);
@@ -66,6 +67,8 @@ int main(int argc, const char **argv) {
         Check([binary writeToURL:stage atomically:YES] && LCSVCommitPluginFile(stage, installed, &original), @"替换确认过的安装");
         Check([old writeToURL:stage atomically:YES] && !LCSVCommitPluginFile(stage, installed, &original) &&
               [binary isEqual:[NSData dataWithContentsOfURL:installed]], @"过期宿主不能覆盖已更新的文件");
+        Check([NSFileManager.defaultManager removeItemAtURL:installed error:NULL] && LCSVPluginFileWasRemoved(installed),
+              @"删除模块后立即从本地文件状态识别移除");
         puts("PASS: plugin artifact identity, digest and atomic replacement");
     }
     return 0;

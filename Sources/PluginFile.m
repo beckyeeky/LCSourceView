@@ -1,6 +1,7 @@
 #import "PluginFile.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <arpa/inet.h>
+#import <errno.h>
 #import <mach-o/fat.h>
 #import <libkern/OSByteOrder.h>
 #import <limits.h>
@@ -18,6 +19,14 @@ NSString *LCSVCanonicalTweakPath(NSURL *url) {
 NSString *LCSVRelativeTweakPath(NSString *root, NSString *path) {
     NSString *prefix = [root stringByAppendingString:@"/"];
     return [path hasPrefix:prefix] && path.length > prefix.length ? [path substringFromIndex:prefix.length] : nil;
+}
+
+BOOL LCSVPluginFileWasRemoved(NSURL *url) {
+    const char *path = url.fileSystemRepresentation;
+    if (!path) return NO;
+    struct stat file;
+    if (lstat(path, &file) == 0) return !S_ISREG(file.st_mode);
+    return errno == ENOENT || errno == ENOTDIR;
 }
 
 // Read the identity and the signature range from the same thin device image.

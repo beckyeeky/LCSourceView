@@ -1,6 +1,6 @@
 #import <Foundation/Foundation.h>
 
-#define LCSV_PLUGIN_VERSION "1.3.0"
+#define LCSV_PLUGIN_VERSION "1.3.1"
 extern NSString *const LCSVSelfRepository;
 extern NSString *const LCSVGridRepository;
 extern NSString *const LCSVFloatingRepository;
